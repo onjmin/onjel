@@ -147,9 +147,10 @@ impl Learner {
     }
 
     /// 経験の記述が最も短くなるように、繰り返す部分へ名前を付ける。
-    fn name_repeats(&self, progs: &[Vec<Prim>]) -> (Vec<Vec<Prim>>, Vec<Vec<Tok>>) {
-        let base = Prim::ALL.len();
-        let mut texts: Vec<Vec<Tok>> = progs.iter().map(|p| p.iter().map(|p| *p as Tok).collect()).collect();
+    ///
+    /// 手順は素子の番号（`base` 未満）の並びで受け取る。語の番号は `base` から始まる。
+    /// 語の本体（素子まで開いたもの）と、語を使って書き直した手順を返す。
+    pub fn name_repeats(&self, base: usize, mut texts: Vec<Vec<Tok>>) -> (Vec<Vec<Tok>>, Vec<Vec<Tok>>) {
         let weights: Vec<f64> = (0..texts.len()).map(|i| self.weight(texts.len() - 1 - i)).collect();
         let mut words: Vec<Vec<Tok>> = Vec::new();
         while words.len() < self.max_words {
@@ -184,11 +185,11 @@ impl Learner {
             words.push(body);
         }
         // 他の語の中だけで使われる語は外し、本体は素子まで開いて持つ
-        let mut open: Vec<Vec<Prim>> = Vec::new();
+        let mut open: Vec<Vec<Tok>> = Vec::new();
         for w in &words {
             let body = w.iter().flat_map(|t| match (*t as usize).checked_sub(base) {
                 Some(i) => open[i].clone(),
-                None => vec![Prim::ALL[*t as usize]],
+                None => vec![*t],
             });
             let body = body.collect();
             open.push(body);
@@ -222,10 +223,12 @@ fn replace(t: &[Tok], body: &[Tok], with: Tok) -> Vec<Tok> {
 impl Mind {
     /// 解けた手順（古い順）から、語彙と記憶を作り直す。学び方は変えない。
     pub fn learn(&self, progs: &[Vec<Prim>]) -> Mind {
-        let (bodies, texts) = self.learner.name_repeats(progs);
-        let words: Vec<Word> =
-            bodies.iter().enumerate().map(|(i, b)| Word { name: format!("w{}", i + 1), body: show(b) }).collect();
         let base = Prim::ALL.len();
+        let texts = progs.iter().map(|p| p.iter().map(|p| *p as Tok).collect()).collect();
+        let (bodies, texts) = self.learner.name_repeats(base, texts);
+        let body = |b: &Vec<Tok>| show(&b.iter().map(|t| Prim::ALL[*t as usize]).collect::<Vec<_>>());
+        let words: Vec<Word> =
+            bodies.iter().enumerate().map(|(i, b)| Word { name: format!("w{}", i + 1), body: body(b) }).collect();
         let name = |t: &Tok| match (*t as usize).checked_sub(base) {
             Some(i) => words[i].name.as_str(),
             None => Prim::ALL[*t as usize].name(),

@@ -19,6 +19,9 @@ rustc-ice-*.txt
 # onjel が教わった内容と版（利用者ごとの記録）
 /state
 
+# 実験用の質問集（配布元から取得する）
+/data
+
 # RustRover
 #  JetBrains specific template is maintained in a separate JetBrains.gitignore that can
 #  be found at https://github.com/github/gitignore/blob/main/Global/JetBrains.gitignore

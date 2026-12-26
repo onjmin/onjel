@@ -7,6 +7,7 @@
 //! - [`human`]  実験用の、模擬の人間
 //! - [`lab`]    実験
 //! - [`store`]  版の保存と監査
+//! - [`table`]  人間の記録（表）への質問に答える実験
 
 pub mod human;
 pub mod improve;
@@ -16,3 +17,4 @@ pub mod mind;
 pub mod rng;
 pub mod search;
 pub mod store;
+pub mod table;
