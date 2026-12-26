@@ -9,6 +9,7 @@
                   または wtq_versions.py の JSONL（id, question, table, answer, canon, context）
     --n         : TRAIN を種 S で並べ替えた先頭の N 問だけ学ぶ（0 なら全部）
   学ぶ問題の中から表ごと --valid の割合を取り置き、その正答率が最もよい時点の重みで TEST に答える。
+    --hold      : 取り置きを学ぶ問題から切り出さず、この一覧を使う（試運転用、research/20.10）
   TEST は、学ぶことにも、いつ止めるかを決めることにも使わない。
   出力: OUT.jsonl（1問ごと）、OUT.tsv（公式の採点に渡せる形）、OUT.summary.json
 """
@@ -217,6 +218,7 @@ def main():
     ap.add_argument('--n', type=int, default=0, help='学ぶ問題の数（0 なら TRAIN の全部）')
     ap.add_argument('--seed', type=int, default=1)
     ap.add_argument('--valid', type=float, default=0.1, help='学ぶ問題から表ごと取り置く割合（止める時点を選ぶため）')
+    ap.add_argument('--hold', help='止める時点を選ぶ問題の一覧。与えると --valid は使わない')
     ap.add_argument('--cap', type=int, default=2048, help='入力の上限（バイト）')
     ap.add_argument('--tcap', type=int, default=64, help='答えの上限（バイト、始めと終わりの印を含む）')
     ap.add_argument('--steps', type=int, default=4000)
@@ -249,11 +251,17 @@ def main():
     if overlap:
         print(f'注意：学ぶ問題と TEST で {len(overlap)} 枚の表が重なる', file=sys.stderr)
 
-    tables = sorted({q['context'] for q in train})
-    random.Random(a.seed + 1).shuffle(tables)
-    held = set(tables[:max(1, math.ceil(len(tables) * a.valid))])
-    valid = [q for q in train if q['context'] in held]
-    learn = [q for q in train if q['context'] not in held]
+    if a.hold:
+        valid, learn = read(a.hold, idx, E, gold), train
+        held = {q['context'] for q in valid}
+        if held & ({q['context'] for q in train} | {q['context'] for q in test}):
+            raise SystemExit('--hold の表が、学ぶ問題か TEST の表と重なる')
+    else:
+        tables = sorted({q['context'] for q in train})
+        random.Random(a.seed + 1).shuffle(tables)
+        held = set(tables[:max(1, math.ceil(len(tables) * a.valid))])
+        valid = [q for q in train if q['context'] in held]
+        learn = [q for q in train if q['context'] not in held]
     for q in learn + valid + test:
         q['src'], text = source(q, a.cap)
         q['inside'] = all(v.strip().lower() in text.lower() for v in q['answer'])
@@ -330,7 +338,7 @@ def main():
          'total_seconds': round(time.time() - t_start, 1), 'total_cpu_seconds': round(time.process_time() - c_start, 1),
          'peak_gpu_mb': round(torch.cuda.max_memory_allocated() / 2**20), 'gpu': torch.cuda.get_device_name(0),
          'torch': torch.__version__,
-         'config': {k: getattr(a, k) for k in ('cap', 'tcap', 'steps', 'every', 'patience', 'lr', 'drop', 'budget', 'valid')}}
+         'config': {k: getattr(a, k) for k in ('cap', 'tcap', 'steps', 'every', 'patience', 'lr', 'drop', 'budget', 'valid', 'hold')}}
     json.dump(s, open(a.out + '.summary.json', 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
     print(json.dumps({k: s[k] for k in ('size', 'params', 'n_train', 'n_test', 'accuracy', 'half_width_95',
                                         'majority_accuracy', 'distinct_answers', 'answer_inside_input', 'best_step',
