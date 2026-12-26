@@ -13,6 +13,8 @@ M2 の試験の候補（20.4 の B）は、学習用のうち、まだ試験に�
 残りを試運転の成績を見る問題（eval.txt）にする。
 学ぶ問題の元（pool.txt）は、training.tsv のうち、この2つに入らない表の質問。B の候補も含むが、学ぶだけで、
 結果は見ない。出力は、質問の番号を1行に1つ書いたもの（m2_n1.py の TRAIN・TEST・--hold に渡せる）。
+stop_tables.txt には、stop の表を1行に1つ書く。M2 の本番で学ぶ問題は、この表から取らない（research/20.10）。
+その写しが m2_hold_tables.txt で、同じものが作れるかを確かめる。
 """
 import csv
 import random
@@ -80,6 +82,11 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     for name, ids in (('stop', stop), ('eval', ev), ('pool', pool)):
         (out / f'{name}.txt').write_text('\n'.join(ids) + '\n', encoding='utf-8')
+    tables = sorted(stop_t)
+    (out / 'stop_tables.txt').write_text('\n'.join(tables) + '\n', encoding='utf-8')
+    kept = Path(__file__).with_name('m2_hold_tables.txt')
+    if kept.exists() and kept.read_text(encoding='utf-8').split() != tables:
+        raise SystemExit(f'{kept.name} と、作った stop の表が違う')
     print(f'調整の表 {len(tuning)}枚（学習用1の {n_tuning}問）、素子作りの表 {len(prim)}枚、開発用の表 {len({ctx[i] for i in dev})}枚')
     print(f'stop {len(stop)}問（表 {len(stop_t)}枚）、eval {len(ev)}問（表 {len(eval_t)}枚）、pool {len(pool)}問')
 
