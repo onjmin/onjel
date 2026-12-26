@@ -15,5 +15,44 @@
 | S8 | [Physics of Language Models: Part 3.3](https://arxiv.org/abs/2404.05405) | 05.2 |
 | S9 | [Scaling Data-Constrained Language Models](https://arxiv.org/abs/2305.16264) | 05.2 |
 | S10 | [Help Net Security: Anthropic releases Rattle](https://www.helpnetsecurity.com/2026/12/21/anthropic-rattle-language-available/)、[The New Stack](https://thenewstack.io/anthropic-rattle-verified-language/) | 02.3 |
+| S11 | [Compositional Semantic Parsing on Semi-Structured Tables](https://arxiv.org/abs/1508.00305)（WikiTableQuestions）、[配布元](https://github.com/ppasupat/WikiTableQuestions) | 11.1、11.7 |
+| S12 | [KQA Pro](https://arxiv.org/abs/2007.03875)、[配布元](https://github.com/shijx12/KQAPro_Baselines) | 11.1 |
+| S13 | [MuSiQue](https://arxiv.org/abs/2108.00573)、[配布元](https://github.com/StonyBrookNLP/musique) | 11.1 |
+| S14 | [Topic Transferable Table Question Answering](https://arxiv.org/abs/2109.07377)、[配布元](https://github.com/IBM/T3QA) | 11.1 |
+| S15 | [Memory Augmented Policy Optimization](https://arxiv.org/abs/1807.02322) | 11.1 |
+| S16 | [PoTable](https://arxiv.org/abs/2412.04272) | 11.1 |
+| S17 | Qwen3.5 の [0.8B](https://huggingface.co/Qwen/Qwen3.5-0.8B)、[2B](https://huggingface.co/Qwen/Qwen3.5-2B)、[4B](https://huggingface.co/Qwen/Qwen3.5-4B) の配布ページ | 11.6 |
+| S18 | [Gemma 4 E2B](https://huggingface.co/google/gemma-4-E2B-it) の配布ページ | 11.6 |
+| S19 | [AlphaGeometry（Nature 2024）](https://www.nature.com/articles/s41586-023-06747-5) | 10.11 |
+| S20 | [ResearchClawBench](https://arxiv.org/pdf/2606.07591) | 10.11 |
+| S21 | [UFAL-CUNI at SemEval-2026 Task 11](https://arxiv.org/abs/2605.04941) | 10.11 |
+| S22 | [SemEval-2026 Task 11 の系（ACL Anthology 2026.semeval-1.276）](https://aclanthology.org/2026.semeval-1.276.pdf) | 10.11 |
+| S23 | [Resource-Aware Neuro-Symbolic Reasoning for Local Small Language Models](https://arxiv.org/pdf/2606.27281) | 10.11 |
+| S24 | [Inferring Logical Forms From Denotations](https://arxiv.org/abs/1606.06900)（Pasupat、Liang、2016年） | 16.1 |
+| S25 | [ARC-AGI Without Pretraining](https://arxiv.org/abs/2512.06104)（CompressARC） | 16.2 |
+| S26 | [How much do language models memorize?](https://arxiv.org/abs/2505.24832) | 16.2 |
+| S27 | [Never-Ending Learning](https://papers.baulab.info/papers/knowledge/Mitchell-2015.pdf)（Mitchell ら） | 16.2 |
+| S28 | [Building Watson: An Overview of the DeepQA Project](https://www.fi.muni.cz/~sojka/PV030/watson.pdf)（2010年） | 16.2 |
+| S29 | [DreamCoder](https://arxiv.org/abs/2006.08381) | 16.2 |
+| S30 | [Improving language models by retrieving from trillions of tokens](https://arxiv.org/abs/2112.04426)（RETRO） | 16.2 |
+| S31 | [Getting from Generative AI to Trustworthy AI](https://arxiv.org/abs/2308.04445)（Lenat、Marcus、2023年） | 16.2 |
+| S32 | [On the Potential of Lexico-logical Alignments for Semantic Parsing to SQL Queries](https://arxiv.org/abs/2010.11246)（SQUALL）、[配布元](https://github.com/tzshi/squall)（取得した版は ee6dda9） | 11.1、11.5、11.11、17.4 |
+| S33 | [Improving Text-to-SQL Evaluation Methodology](https://arxiv.org/abs/1806.09029)（2018年） | 11.5、17.4 |
+| S34 | [Measuring Compositional Generalization](https://arxiv.org/abs/1912.09713)、[Google の解説](https://research.google/blog/measuring-compositional-generalization/) | 17.4 |
+| S35 | [The No Free Lunch Theorem, Kolmogorov Complexity, and the Role of Inductive Biases in Machine Learning](https://arxiv.org/abs/2304.05366) | 17.2 |
+| S36 | [When Not to Trust Language Models](https://arxiv.org/abs/2212.10511) | 17.2 |
+| S37 | [BRIGHT](https://arxiv.org/abs/2407.12883) | 17.2 |
+| S38 | [How Large a Vocabulary Is Needed for Reading and Listening?](https://openaccess.wgtn.ac.nz/articles/journal_contribution/How_large_a_vocabulary_is_needed_for_reading_and_listening_/12552221/1)（Nation、2006年） | 17.2 |
+| S39 | [Neural Decipherment via Minimum-Cost Flow](https://arxiv.org/abs/1906.06718)（線文字B） | 17.2 |
+| S40 | [Google Turns Web Search Over to Artificial Intelligence Machines](https://claimsjournal.com/news/national/2015/10/27/266615.htm)（2015年の報道） | 17.2 |
+| S41 | [Large Language Diffusion Models](https://arxiv.org/abs/2502.09992)（LLaDA） | 17.2 |
+| S42 | [DeepSeek-R1](https://arxiv.org/abs/2501.12948) | 17.2 |
+| S43 | [The Hydra Effect](https://arxiv.org/abs/2307.15771) | 17.2 |
+| S44 | [Wu's Method can Boost Symbolic AI…](https://arxiv.org/abs/2404.06405) | 17.2 |
+| S45 | [Open Domain Question Answering over Tables via Dense Retrieval](https://arxiv.org/abs/2103.12011)（NQ-Tables） | 11.8 |
+
+S13 は論文本文を読めておらず、配布元の説明と、質問の見本15問で判断しました。S15 の数値は論文の要旨で確認しました。S12 と S14 も、本文は一部しか読めていません。
 
 S10 は二次的な報道で、Anthropic 自身の発表は確認していません。
+
+S32〜S45 の確かめ方は [17.6](17_他のモデルの検討_Claude_Opus5.6_B.md) に書きました。
