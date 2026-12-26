@@ -191,6 +191,7 @@ def main():
     ap.add_argument('--mode', choices=['direct', 'sql'], required=True)
     ap.add_argument('--q4', action='store_true', help='4ビットに縮めて読み込む')
     ap.add_argument('--limit', type=int, default=0)
+    ap.add_argument('--sample', type=int, default=0, help='質問を、種0で並べ替えた先頭の N 問だけ使う（測る前に固定する）')
     ap.add_argument('--rows', type=int, default=100, help='単体で見せる行の上限')
     ap.add_argument('--out', required=True)
     a = ap.parse_args()
@@ -203,7 +204,11 @@ def main():
 
     n = ok = 0; times = []
     with open(a.out + '.tsv', 'w', encoding='utf-8') as fp, open(a.out + '.jsonl', 'w', encoding='utf-8') as fj:
-        for qid, q, tpath, ans in questions(a.data, a.questions):
+        qs = list(questions(a.data, a.questions))
+        if a.sample:
+            import random
+            random.Random(0).shuffle(qs); qs = qs[:a.sample]
+        for qid, q, tpath, ans in qs:
             if a.limit and n >= a.limit:
                 break
             head, body = table(tpath)
@@ -230,7 +235,7 @@ def main():
     s = {'model': a.model, 'mode': a.mode, 'q4': a.q4, 'questions': a.questions, 'n': n, 'correct': ok,
          'accuracy': round(ok / max(n, 1), 4), 'seconds_per_question': round(sum(times) / max(n, 1), 3),
          'load_seconds': round(t_load, 1), 'peak_gpu_mb': round(torch.cuda.max_memory_allocated() / 2**20),
-         'gpu': torch.cuda.get_device_name(0), 'rows_cap_direct': a.rows,
+         'gpu': torch.cuda.get_device_name(0), 'rows_cap_direct': a.rows, 'sample': a.sample,
          'prompt': PROMPT_DIRECT if a.mode == 'direct' else PROMPT_SQL}
     json.dump(s, open(a.out + '.summary.json', 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
     print(json.dumps({k: s[k] for k in ('model', 'mode', 'n', 'accuracy', 'seconds_per_question')}, ensure_ascii=False))
