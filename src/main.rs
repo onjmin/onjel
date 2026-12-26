@@ -1,0 +1,229 @@
+use onjel::human::vary;
+use onjel::improve::Lesson;
+use onjel::lab::{self, World};
+use onjel::lang::{Prim, Val, parse_prog, parse_vals, run, show};
+use onjel::rng::Rng;
+use onjel::search::{Example, search};
+use onjel::store::{Store, ticket};
+use std::io::{BufRead, Write};
+
+// 探索は小さな確保を大量に繰り返すため、OS標準より速いものを使う
+#[global_allocator]
+static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+const HELP: &str = "\
+onjel — 例で意図を伝えると手順を見つけ、使うほど語彙が育つ系
+
+  onjel teach [名前]         例を見せて教える
+  onjel run 名前 入力        教えた手順を使う
+  onjel words                いまの語彙を見る
+  onjel build [--improve]    経験から次の版を作る（--improve で学び方も直す）
+  onjel show                 監査票を見る
+  onjel approve 理由         承認して公開する
+  onjel reject 理由          却下する（いまの版のまま）
+  onjel experiment 種類      learn / shift / control / improve / drift
+
+値は [1,2,3] か 5 か \"abc\"（文字コードのリスト）。
+  --dir フォルダ   状態の置き場所（既定は state）
+  --budget 回数    1回の探索に使う素子の実行回数（既定は3000000）";
+
+fn main() {
+    if let Err(e) = start() {
+        eprintln!("{e}");
+        std::process::exit(1);
+    }
+}
+
+fn option(args: &mut Vec<String>, name: &str) -> Result<Option<String>, String> {
+    let Some(i) = args.iter().position(|a| a == name) else { return Ok(None) };
+    if i + 1 >= args.len() {
+        return Err(format!("{name} の値がありません"));
+    }
+    args.remove(i);
+    Ok(Some(args.remove(i)))
+}
+
+fn start() -> Result<(), String> {
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let dir = option(&mut args, "--dir")?.unwrap_or("state".into());
+    let budget = match option(&mut args, "--budget")? {
+        Some(b) => b.parse().map_err(|_| "--budget は正の整数にしてください")?,
+        None => 3_000_000,
+    };
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let store = || Store::open(&dir);
+    match args.as_slice() {
+        ["teach"] => teach(&store()?, None, budget),
+        ["teach", name] => teach(&store()?, Some(name), budget),
+        ["run", name, input @ ..] if !input.is_empty() => {
+            let lessons = store()?.lessons()?;
+            let l = lessons.iter().rev().find(|l| l.name.as_deref() == Some(name));
+            let l = l.ok_or(format!("「{name}」はまだ教わっていません"))?;
+            let input = input.join(" ");
+            let out = run(&parse_prog(&l.program)?, &parse_vals(&input)?);
+            println!("{}", out.map(|v| pretty(&v, input.contains('"'))).ok_or("この入力では動きません")?);
+            Ok(())
+        }
+        ["words"] => {
+            let m = store()?.live()?;
+            println!("v{}　語彙 {} 語、記憶 {} 件", m.version, m.words.len(), m.memory.len());
+            m.words.iter().for_each(|w| println!("  {} = {}", w.name, w.body));
+            Ok(())
+        }
+        ["build", rest @ ..] if matches!(rest, [] | ["--improve"]) => {
+            let s = store()?;
+            match s.build(!rest.is_empty(), lab::BUDGET)? {
+                Some(d) => {
+                    println!("{}\n\n監査待ちです。approve か reject で判断してください。", ticket(&s.live()?, &d))
+                }
+                None => println!("いまの監査の設定により、承認なしで v{} を公開しました。", s.live()?.version),
+            }
+            Ok(())
+        }
+        ["show"] => {
+            let s = store()?;
+            println!("{}", ticket(&s.live()?, &s.draft()?.ok_or("監査待ちの版はありません")?));
+            Ok(())
+        }
+        [verb @ ("approve" | "reject"), reason @ ..] => {
+            let v = store()?.decide(*verb == "approve", &reason.join(" "))?;
+            println!("{}しました。いまの版は v{v} です。", if *verb == "approve" { "承認" } else { "却下" });
+            Ok(())
+        }
+        ["experiment", kind] => {
+            match *kind {
+                "learn" => lab::learning(World::Steady, "癖が続く"),
+                "shift" => lab::learning(World::Shift, "半分で癖が入れ替わる"),
+                "control" => lab::learning(World::NoHabit, "癖がない（対照）"),
+                "improve" => lab::improving(World::Steady, "学び方の自己改善：癖が続く"),
+                "drift" => lab::improving(World::Drift, "学び方の自己改善：40課題ごとに癖が入れ替わる"),
+                _ => return Err("実験の種類は learn / shift / control / improve / drift です".into()),
+            }
+            Ok(())
+        }
+        [] | ["help" | "--help" | "-h"] => {
+            println!("{HELP}");
+            Ok(())
+        }
+        _ => Err(format!("使い方が違います。\n\n{HELP}")),
+    }
+}
+
+/// 文字列で教わった場合は、文字コードのリストを文字列に戻して見せる。
+fn pretty(v: &Val, text: bool) -> String {
+    let chars = |xs: &[i64]| {
+        xs.iter().map(|n| u32::try_from(*n).ok().and_then(char::from_u32).filter(|c| !c.is_control())).collect()
+    };
+    match v {
+        Val::List(xs) if text => {
+            let s: Option<String> = chars(xs);
+            s.map_or(v.to_string(), |s| format!("\"{s}\""))
+        }
+        _ => v.to_string(),
+    }
+}
+
+fn pair(line: &str) -> Result<Example, String> {
+    let (i, o) = line.split_once("->").ok_or("「入力 -> 出力」の形で書いてください")?;
+    (i.trim().to_string(), o.trim().to_string()).try_into()
+}
+
+fn same_types(a: &Example, b: &Example) -> bool {
+    let kind = |e: &Example| e.input.iter().chain([&e.output]).map(std::mem::discriminant).collect::<Vec<_>>();
+    kind(a) == kind(b)
+}
+
+fn teach(store: &Store, name: Option<&str>, budget: u64) -> Result<(), String> {
+    if let Some(n) = name {
+        let auto = n.strip_prefix('w').is_some_and(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()));
+        if n.is_empty() || n.contains(char::is_whitespace) || Prim::from_name(n).is_some() || auto {
+            return Err(format!("「{n}」は名前に使えません（空白を含む名前、素子の名前、w1 の形は不可）"));
+        }
+    }
+    let mind = store.live()?;
+    let c = mind.compile()?;
+    println!("例を「入力 -> 出力」で教えてください（例: [1,2,3] -> [3,2,1]）。u で直前の例を取り消し、q でやめます。");
+    let mut examples: Vec<Example> = Vec::new();
+    let mut guess: Option<Vec<Prim>> = None;
+    let mut text = false;
+    let mut rng = Rng::new(store.lessons()?.len() as u64);
+    let stdin = std::io::stdin();
+    loop {
+        print!("> ");
+        std::io::stdout().flush().map_err(|e| e.to_string())?;
+        let mut line = String::new();
+        if stdin.lock().read_line(&mut line).map_err(|e| e.to_string())? == 0 {
+            println!();
+            return Ok(());
+        }
+        match line.trim() {
+            "" => continue,
+            "q" => return Ok(()),
+            "u" => {
+                examples.pop();
+                guess = None;
+                println!("残りの例は{}個です。", examples.len());
+                continue;
+            }
+            "y" => {
+                let Some(prog) = &guess else {
+                    println!("まだ手順を見つけていません。例を教えてください。");
+                    continue;
+                };
+                let l = Lesson { name: name.map(Into::into), program: show(prog), examples: examples.clone() };
+                store.add_lesson(&l)?;
+                println!("覚えました（例は{}個）。build で次の版に反映できます。", examples.len());
+                return Ok(());
+            }
+            s => match pair(s) {
+                Err(e) => {
+                    println!("{e}");
+                    continue;
+                }
+                Ok(e) if examples.iter().any(|x| x.input == e.input && x.output != e.output) => {
+                    println!("同じ入力に、前と違う出力が付いています。前の例が誤りなら u で取り消してください。");
+                    continue;
+                }
+                Ok(e) if examples.first().is_some_and(|x| !same_types(x, &e)) => {
+                    println!("これまでの例と、値の種類が違います。");
+                    continue;
+                }
+                Ok(e) => {
+                    text |= s.contains('"');
+                    if !examples.contains(&e) {
+                        examples.push(e);
+                    }
+                }
+            },
+        }
+        let (found, work) = search(&c, &examples, budget);
+        let Some(found) = found else {
+            guess = None;
+            println!("例に合う手順が見つかりません（仕事量 {work}）。例を足しても見つかりにくいので、");
+            println!("例に誤りがないか確かめるか、もっと小さな手順に分けて先に教えてください。");
+            continue;
+        };
+        let words: Vec<&str> = found.toks.iter().map(|t| mind.name(*t)).collect();
+        println!("考えた手順: {}　（仕事量 {work}）", words.join(" "));
+        if found.toks.len() != found.prog.len() {
+            println!("  素子で書くと: {}", show(&found.prog));
+        }
+        let mut shown: Vec<Vec<Val>> = examples.iter().map(|e| e.input.clone()).collect();
+        for _ in 0..50 {
+            if shown.len() >= examples.len() + 3 {
+                break;
+            }
+            let i = vary(&examples, &mut rng);
+            if shown.contains(&i) {
+                continue;
+            }
+            if let Some(o) = run(&found.prog, &i) {
+                let input: Vec<String> = i.iter().map(|v| pretty(v, text)).collect();
+                println!("  {} -> {}", input.join(" "), pretty(&o, text));
+                shown.push(i);
+            }
+        }
+        println!("合っていれば y、違う行があれば正しい「入力 -> 出力」を教えてください。");
+        guess = Some(found.prog);
+    }
+}
