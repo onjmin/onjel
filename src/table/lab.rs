@@ -1,6 +1,6 @@
 //! 段1：言語モデルも経験も使わずに、正解に着く手順がどれだけ見つかるかを測る。
 
-use super::lang::{Act, run, show};
+use super::lang::{Act, run_fully, show};
 use super::link::{Links, Rarity};
 use super::score::correct;
 use super::search::{Reach, search};
@@ -100,7 +100,7 @@ pub fn record(
     let mut groups: Vec<(u32, String, Outs, usize, usize)> = Vec::new();
     let mut at: HashMap<Outs, usize> = HashMap::new();
     for (cost, p) in found {
-        let outs: Outs = tables.iter().map(|(t, l)| run(p, t, l).and_then(|s| s.shown(t))).collect();
+        let outs: Outs = tables.iter().map(|(t, l)| run_fully(p, t, l).and_then(|s| s.shown(t))).collect();
         let i = *at.entry(outs.clone()).or_insert(groups.len());
         if i == groups.len() {
             groups.push((*cost, show(p, table, links), outs, 0, p.len()));

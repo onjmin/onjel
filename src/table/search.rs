@@ -150,7 +150,7 @@ impl Reach {
 
 #[cfg(test)]
 mod tests {
-    use super::super::lang::{run, show};
+    use super::super::lang::{Act, Op, run, run_fully, show};
     use super::super::link::Rarity;
     use super::super::score::values;
     use super::*;
@@ -185,5 +185,19 @@ mod tests {
             let found = solve(q, &[a]);
             assert!(found.iter().any(|f| f == p), "{q}: {found:#?}");
         }
+    }
+
+    #[test]
+    fn 確かめるときは1つの値の最大も答える() {
+        let t = Table::parse("Year\tCity\n1896\tAthens\n1900\tParis\n2004\tAthens").unwrap();
+        let l = Links::new("last year in paris or athens", &t, &Rarity::new([]));
+        let of = |city: &str| {
+            let hole = l.values.iter().position(|v| t.columns[1].cells[v.1.rows[0] as usize].text == city).expect("値");
+            [(Op::Of, hole), (Op::Get, 0), (Op::Max, 0)].map(|(op, h)| Act { op, hole: h as _ })
+        };
+        let full = |p: &[Act]| run_fully(p, &t, &l).and_then(|s| s.shown(&t));
+        assert!(run(&of("Paris"), &t, &l).is_none());
+        assert_eq!(full(&of("Paris")), Some(vec!["1900".to_string()]));
+        assert_eq!(full(&of("Athens")), Some(vec!["2004".to_string()]));
     }
 }

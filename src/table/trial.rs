@@ -14,7 +14,7 @@ use std::time::Instant;
 
 /// 学習用の質問と、その表。公式の試験用は読まない。
 pub struct Data {
-    questions: Vec<Question>,
+    pub questions: Vec<Question>,
     tables: HashMap<String, Table>,
 }
 
@@ -34,7 +34,7 @@ impl Data {
         self.questions.iter_mut().zip(answers).for_each(|(q, a)| q.answer = a);
     }
 
-    fn tasks(&self, keep: impl Fn(&Question) -> bool) -> Vec<Task<'_>> {
+    pub fn tasks(&self, keep: impl Fn(&Question) -> bool) -> Vec<Task<'_>> {
         let own = self.questions.iter().filter(|q| keep(q));
         own.map(|question| Task { question, table: &self.tables[&question.context] }).collect()
     }
@@ -290,10 +290,17 @@ pub struct Setup {
     pub tasks: usize,
     pub scramble: bool,
     pub seed: u64,
+    /// holdout で、試運転の質問だけを測るか
+    pub pilot: bool,
+    /// holdout で、この分割だけを測る
+    pub fold: Option<usize>,
+    /// 学ぶ問題の数の下限
+    pub least: usize,
 }
 
 pub fn configure(text: &str) -> Result<Setup, String> {
-    let (mut c, mut tasks, mut scramble, mut seed) = (Config::default(), usize::MAX, false, 1);
+    let (mut c, mut tasks, mut scramble, mut seed, mut pilot) = (Config::default(), usize::MAX, false, 1, false);
+    let (mut fold, mut least) = (None, 0);
     for pair in text.split(',').filter(|p| !p.is_empty()) {
         let (k, v) = pair.split_once('=').ok_or("--set は「名前=値,…」の形にしてください")?;
         let bad = |_| format!("{k} の値が読めません");
@@ -313,9 +320,12 @@ pub fn configure(text: &str) -> Result<Setup, String> {
             "gain" => c.learner.min_gain = n,
             "tasks" => tasks = n as usize,
             "seed" => seed = n as u64,
+            "pilot" => pilot = n != 0.0,
+            "fold" => fold = Some(n as usize),
+            "least" => least = n as usize,
             "scramble" => scramble = n != 0.0,
             _ => return Err(format!("{k} という設定はありません")),
         }
     }
-    Ok(Setup { config: c, tasks, scramble, seed })
+    Ok(Setup { config: c, tasks, scramble, seed, pilot, fold, least })
 }

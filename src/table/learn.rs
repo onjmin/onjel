@@ -35,6 +35,10 @@ pub struct Config {
     pub programs: usize,
     /// 最初の答えより何ビット高い費用まで探すか（学ぶとき、試すとき）
     pub margins: (f64, f64),
+    /// 取り置いた組合せを含む手順を見分けるもの。学び方は変えず、漏れの割合を数えるのに使う。
+    pub watch: Option<fn(&[Act]) -> bool>,
+    /// 見分けた手順を、学ぶ対象から外すか
+    pub forbid: bool,
 }
 
 impl Default for Config {
@@ -49,6 +53,8 @@ impl Default for Config {
             decay: 0.01,
             programs: 30,
             margins: (12.0, 6.0),
+            watch: None,
+            forbid: false,
         }
     }
 }
@@ -82,7 +88,12 @@ pub struct Progress {
     pub found: f64,
     pub work: f64,
     pub parts: usize,
+    /// 着いた手順のうち、取り置いた組合せを含むものに配られた確からしさの平均
+    pub leak: f64,
 }
+
+/// 1問について、見つけた手順と仕事量、最も確からしい手順の番号、漏れの割合
+type Found = (Vec<Vec<Act>>, u64, usize, f64);
 
 pub fn learn(tasks: &[Task], config: &Config, seed: u64) -> (Version, Vec<Progress>) {
     let rarity = Rarity::new(tasks.iter().map(|t| t.question.text.as_str()));
@@ -98,15 +109,23 @@ pub fn learn(tasks: &[Task], config: &Config, seed: u64) -> (Version, Vec<Progre
     for _ in 0..config.rounds {
         // 正解に着く手順を探す
         let model = &version.model;
-        let found: Vec<(Vec<Vec<Act>>, u64, usize)> = scenes
+        let found: Vec<Found> = scenes
             .par_iter()
             .map(|s| {
                 let mut g = Guide::new(model, s);
                 let t = g.search(limit, true);
-                let progs: Vec<Vec<Act>> = t.programs(config.programs).into_iter().map(|p| p.1).collect();
-                let share = g.shares(&progs);
+                let mut progs: Vec<Vec<Act>> = t.programs(config.programs).into_iter().map(|p| p.1).collect();
+                let mut share = g.shares(&progs);
+                let mut leak = 0.0;
+                if let Some(held) = config.watch {
+                    leak = progs.iter().zip(&share).filter(|p| held(p.0)).map(|p| f64::from(*p.1)).sum();
+                    if config.forbid {
+                        progs.retain(|p| !held(p));
+                        share = g.shares(&progs);
+                    }
+                }
                 let best = (0..progs.len()).max_by(|a, b| share[*a].total_cmp(&share[*b])).unwrap_or(0);
-                (progs, t.work, best)
+                (progs, t.work, best, leak)
             })
             .collect();
         // 最も確からしい手順の中で、繰り返す並びに名前を付ける
@@ -120,6 +139,8 @@ pub fn learn(tasks: &[Task], config: &Config, seed: u64) -> (Version, Vec<Progre
             found: order.len() as f64 / scenes.len() as f64,
             work: found.iter().map(|f| f.1 as f64).sum::<f64>() / scenes.len() as f64,
             parts: version.model.parts.len(),
+            leak: found.iter().map(|f| f.3).sum::<f64>()
+                / found.iter().filter(|f| f.3 > 0.0 || !f.0.is_empty()).count().max(1) as f64,
         });
         for _ in 0..config.epochs {
             rng.shuffle(&mut order);

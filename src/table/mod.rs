@@ -5,6 +5,7 @@
 
 pub mod cell;
 pub mod guide;
+pub mod holdout;
 pub mod lab;
 pub mod lang;
 pub mod learn;

@@ -699,7 +699,7 @@ impl Trace {
 }
 
 /// 手順を、部品と素子の並びに区切る。長い部品から当てはめる。
-fn segment(prog: &[Act], parts: &[Vec<Tok>]) -> Vec<(u16, usize)> {
+pub fn segment(prog: &[Act], parts: &[Vec<Tok>]) -> Vec<(u16, usize)> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < prog.len() {

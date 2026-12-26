@@ -365,6 +365,24 @@ pub fn run(prog: &[Act], table: &Table, links: &Links) -> Option<State> {
     prog.iter().try_fold(State::default(), |s, a| s.step(*a, table, links))
 }
 
+/// 意味どおりの答え。中身を入れ替えた表で、手順の正しさを確かめるときに使う。
+///
+/// 探すときは無駄を省くため、値が1つの最大や合計を失敗とするが、ここではその値を答えとする。
+pub fn run_fully(prog: &[Act], table: &Table, links: &Links) -> Option<State> {
+    prog.iter().try_fold(State::default(), |mut s, a| {
+        if let (Op::Sum | Op::Mean | Op::Max | Op::Min, Some(Val::Cells { column, view, rows })) =
+            (a.op, s.stack.last())
+            && *view != View::Year
+            && rows.len() == 1
+        {
+            let only = number(table.columns[*column as usize].cells[rows[0] as usize].number?)?;
+            *s.stack.last_mut()? = only;
+            return Some(s);
+        }
+        s.step(*a, table, links)
+    })
+}
+
 pub fn show(prog: &[Act], table: &Table, links: &Links) -> String {
     let one = |a: &Act| {
         let i = a.hole as usize;

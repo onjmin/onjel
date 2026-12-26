@@ -5,9 +5,9 @@
 - 組合せは、入れ子の内側も含めて拾う。取り置くときは、どこかに含む質問をすべて学習から除く。
 - 使うのは外側の評価だけ。onjel には見せない。
 
-    python -I -X utf8 research/prototypes/wtq_combos.py data/wtq/v1.0.2 data/squall/squall.json [書き出し先.tsv]
+    python -I -X utf8 research/prototypes/wtq_combos.py data/wtq/v1.0.2 data/squall/squall.json [組合せ.tsv [分け方.tsv]]
 """
-import collections, json, multiprocessing, os, re, sqlite3, sys, unicodedata
+import collections, hashlib, json, multiprocessing, os, re, sqlite3, sys, unicodedata
 D, S = sys.argv[1:3]
 CLAUSES = ('select', 'from', 'where', 'group', 'order', 'having', 'limit')
 COMPARE = ('>', '<', '>=', '<=')
@@ -177,15 +177,14 @@ def runnable(q):
     return ' '.join(out)
 
 
-def database(context):
+def table(context):
+    """表の行ごとの、列名と値。値には、配布物に付いている数や日付の注釈を使う。"""
     with open(D + '/' + context.replace('csv/', 'tagged/').replace('-csv/', '-tagged/').replace('.csv', '.tagged'), encoding='utf-8') as f:
         lines = [x.split('\t') for x in f.read().split('\n') if x]
     head, cells = lines[0], collections.defaultdict(dict)
-    width = 0
     for line in lines[1:]:
         r = dict(zip(head, line))
         i, c = int(r['row']), int(r['col']) + 1
-        width = max(width, c)
         if i < 0: continue
         cells[i]['id'] = i + 1
         cells[i][f'c{c}'] = fold(un(r['content'])) or None
@@ -195,6 +194,12 @@ def database(context):
         part = [int(x) if x.isdigit() else None for x in date]
         for k, v in zip(('year', 'month', 'day'), part): cells[i][f'c{c}_{k}'] = v
         cells[i][f'c{c}_parsed'] = '-'.join(f'{x or 0:04d}' for x in part) if any(part) else None
+    return cells
+
+
+def database(context):
+    cells = table(context)
+    width = max((int(re.match(r'c(\d+)', n)[1]) for r in cells.values() for n in r if n != 'id'), default=0)
     names = ['id'] + [f'c{c}{s}' for c in range(1, width + 1) for s in ('', '_number', '_year', '_month', '_day', '_parsed')]
     db = sqlite3.connect(':memory:')
     db.execute(f"create table w ({', '.join(names)})")
@@ -263,6 +268,42 @@ def tuning(names):
 def ids(file):
     with open(f'{D}/data/{file}', encoding='utf-8') as f:
         return {x.split('\t')[0] for x in list(f)[1:]}
+
+
+def folds(context, tests):
+    """表を5つに分ける。試す問題の数がどの組合せでもそろうように、多い表から順に、少ない組へ入れる。"""
+    size, load, out = collections.Counter(context.values()), collections.defaultdict(collections.Counter), {}
+    count = collections.defaultdict(collections.Counter)
+    for name, qs in tests.items():
+        for q in qs: count[context[q]][name] += 1
+    order = sorted(size, key=lambda c: (-sum(count[c].values()), -size[c], hashlib.sha256(c.encode()).hexdigest()))
+    for c in order:
+        f = min(range(5), key=lambda i: (sum(load[i][n] * k for n, k in count[c].items()), load[i]['全体'], i))
+        out[c] = f
+        load[f].update(count[c]); load[f]['全体'] += size[c]
+    return out
+
+
+def holdout(path, context, known, ok, looked):
+    """1行に1つの役割：質問の番号、組合せ、役割、表の分割の番号。
+
+    試す＝本番、試運転＝素子作りか調整で見た表の問題、除く＝A の学習から除く（組合せが「不明」なら B からも）、
+    学ぶ＝どの役割もない。分割 f を測るときは、f の表の質問をすべて学習から除く。"""
+    rows, tests = [(q, '不明', '除く') for q in context if q not in known], {}
+    for name, (tested, removed) in HELD.items():
+        name = name.replace(' ', '')
+        for q, ps in known.items():
+            if any(removed(*p) for p in ps): rows.append((q, name, '除く'))
+            if q in ok and len(ps) == 1 and tested(*ps[0]):
+                role = '試運転' if context[q] in looked else '試す'
+                rows.append((q, name, role))
+                tests.setdefault((name, role), set()).add(q)
+    given = {q for q, _, _ in rows}
+    rows += [(q, '-', '学ぶ') for q in context if q not in given]
+    fold = folds(context, tests)
+    with open(path, 'w', encoding='utf-8', newline='\n') as f:
+        for q, name, role in sorted(rows, key=lambda r: (int(r[0][3:]), r[1], r[2])):
+            f.write(f'{q}\t{name}\t{role}\t{fold[context[q]]}\n')
 
 
 # 別の注釈との突き合わせ --------------------------------------------------------
@@ -348,6 +389,7 @@ if __name__ == '__main__':
         with open(sys.argv[3], 'w', encoding='utf-8', newline='\n') as f:
             for q in sorted(known, key=lambda q: int(q[3:])):
                 f.write(f"{q}\t{'、'.join(f'{a}×{b}' for a, b in known[q])}\t{int(q in ok)}\n")
+    if len(sys.argv) > 4: holdout(sys.argv[4], context, known, ok, seen | tuned)
 
     other = human(D + '/data/annotated-all.examples')
     both = sorted(set(other) & set(known), key=lambda q: int(q[3:]))
