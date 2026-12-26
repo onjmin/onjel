@@ -56,3 +56,5 @@ S13 は論文本文を読めておらず、配布元の説明と、質問の見�
 S10 は二次的な報道で、Anthropic 自身の発表は確認していません。
 
 S32〜S45 の確かめ方は [17.6](17_他のモデルの検討_Claude_Opus5.6_B.md) に書きました。
+| S32 | [GSM-Symbolic](https://arxiv.org/abs/2410.05229)（Mirzadeh ら） | 19.1、19.2 |
+| S33 | [AntiLeakBench](https://arxiv.org/abs/2412.13670) | 19.1、19.2 |
