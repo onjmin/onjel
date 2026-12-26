@@ -41,7 +41,7 @@ impl Data {
 }
 
 /// 公式の分け方のファイルに載っている、質問の番号
-fn ids(data: &Path, file: &str) -> Result<HashSet<String>, String> {
+pub fn ids(data: &Path, file: &str) -> Result<HashSet<String>, String> {
     let path = data.join("data").join(file);
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(text.lines().skip(1).filter_map(|l| l.split('\t').next()).map(String::from).collect())
@@ -58,11 +58,11 @@ pub fn rate(tasks: &[Task], hits: &[f64]) -> (f64, f64) {
     (mean, by_table.values().map(|d| d * d).sum::<f64>().sqrt() / n)
 }
 
-fn hits(answers: &[Answered]) -> Vec<f64> {
+pub fn hits(answers: &[Answered]) -> Vec<f64> {
     answers.iter().map(|a| f64::from(a.correct)).collect()
 }
 
-fn percent((mean, error): (f64, f64)) -> String {
+pub fn percent((mean, error): (f64, f64)) -> String {
     format!("{:.1}% ±{:.1}", mean * 100.0, error * 100.0)
 }
 

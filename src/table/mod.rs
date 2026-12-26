@@ -13,6 +13,7 @@ pub mod link;
 pub mod score;
 pub mod search;
 pub mod trial;
+pub mod versions;
 
 use cell::Cell;
 use std::fs;

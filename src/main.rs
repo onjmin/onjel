@@ -23,7 +23,7 @@ onjel — 例で意図を伝えると手順を見つけ、使うほど語彙が�
   onjel show                 監査票を見る
   onjel approve 理由         承認して公開する
   onjel reject 理由          却下する（いまの版のまま）
-  onjel experiment 種類      learn / shift / control / improve / drift / reach / tune / dev / topics / holdout
+  onjel experiment 種類      learn / shift / control / improve / drift / reach / tune / dev / topics / holdout / versions
 
 値は [1,2,3] か 5 か \"abc\"（文字コードのリスト）。
   --dir フォルダ   状態の置き場所（既定は state）
@@ -31,6 +31,7 @@ onjel — 例で意図を伝えると手順を見つけ、使うほど語彙が�
   --data フォルダ  reach・tune・dev・topics・holdout が使う質問集の置き場所（既定は data/wtq/v1.0.2）
   --topics ファイル 表を分野に分けたファイル（topics で使う）
   --split ファイル 取り置く質問の一覧（holdout で使う）
+  --versions 場所  評価の版のフォルダ（versions で使う。作り方は wtq_versions.py）
   --dump ファイル  reach・dev・topics・holdout の結果を書き出す
   --set 名前=値,…  tune・dev・topics・holdout の学び方を変える（rounds、rate、tasks など）";
 
@@ -61,6 +62,7 @@ fn start() -> Result<(), String> {
     let data = option(&mut args, "--data")?.unwrap_or("data/wtq/v1.0.2".into());
     let topics = option(&mut args, "--topics")?.unwrap_or("data/wtq/topics.tsv".into());
     let split = option(&mut args, "--split")?.unwrap_or("data/squall/holdout.tsv".into());
+    let versions = option(&mut args, "--versions")?.unwrap_or("data/m1".into());
     let dump = option(&mut args, "--dump")?;
     let setup = table::trial::configure(&option(&mut args, "--set")?.unwrap_or_default())?;
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -117,13 +119,17 @@ fn start() -> Result<(), String> {
                     let dump = dump.ok_or("--dump で書き出し先を指定してください")?;
                     table::holdout::run(Path::new(&data), &split, &setup, &dump)?
                 }
+                "versions" => {
+                    let dump = dump.ok_or("--dump で書き出し先を指定してください")?;
+                    table::versions::run(Path::new(&data), Path::new(&versions), &setup.config, &dump)?
+                }
                 "topics" => {
                     let dump = dump.ok_or("--dump で書き出し先を指定してください")?;
                     table::trial::topics(Path::new(&data), &topics, &setup.config, setup.seed, &dump)?
                 }
                 _ => {
                     return Err(
-                        "実験の種類は learn / shift / control / improve / drift / reach / tune / dev / topics / holdout です"
+                        "実験の種類は learn / shift / control / improve / drift / reach / tune / dev / topics / holdout / versions です"
                             .into(),
                     );
                 }

@@ -639,14 +639,18 @@ type Queue = BinaryHeap<Reverse<(u32, u32, u8, u16, u32, u16, u32)>>;
 impl Trace {
     /// 答えごとに、同じ答えになる節の確からしさを足し、最も高いものを返す。
     pub fn best(&self, table: &Table) -> Option<Vec<Value>> {
+        Some(super::score::values(self.shown(table)?.iter().map(|s| Value::text(s))))
+    }
+
+    /// [`Trace::best`] の、表に書かれているままの文字
+    pub fn shown(&self, table: &Table) -> Option<Vec<String>> {
         let mut sums: HashMap<Vec<String>, (f64, u32)> = HashMap::new();
         for (cost, id) in &self.stops {
             let Some(shown) = self.nodes[*id as usize].state.shown(table) else { continue };
             let e = sums.entry(shown).or_insert((0.0, *cost));
             e.0 += (-(*cost as f64) / 256.0).exp2();
         }
-        let best = sums.into_iter().max_by(|a, b| a.1.0.total_cmp(&b.1.0).then_with(|| b.0.cmp(&a.0)))?;
-        Some(super::score::values(best.0.iter().map(|s| Value::text(s))))
+        sums.into_iter().max_by(|a, b| a.1.0.total_cmp(&b.1.0).then_with(|| b.0.cmp(&a.0))).map(|best| best.0)
     }
 
     /// 答えとして選んだものを出す、最もありそうな手順

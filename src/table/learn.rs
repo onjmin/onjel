@@ -9,7 +9,7 @@
 use super::guide::{Guide, Limit, Model, Scene, WEIGHTS};
 use super::lang::{Act, Op};
 use super::link::Rarity;
-use super::score::{Value, correct};
+use super::score::{Value, correct, values};
 use super::{Question, Table};
 use crate::mind::Learner;
 use crate::rng::Rng;
@@ -175,6 +175,8 @@ pub fn learn(tasks: &[Task], config: &Config, seed: u64) -> (Version, Vec<Progre
 /// 正解を見ずに答えた結果
 pub struct Answered {
     pub values: Vec<Value>,
+    /// 表に書かれているままの文字
+    pub shown: Vec<String>,
     pub correct: bool,
     pub work: u64,
 }
@@ -187,8 +189,9 @@ pub fn answer(version: &Version, tasks: &[Task], config: &Config) -> Vec<Answere
             // 正解は渡さない。採点にだけ使う。
             let scene = Scene::new(&t.question.text, &[], t.table, &version.rarity);
             let trace = Guide::new(&version.model, &scene).search(limit, false);
-            let values = trace.best(t.table).unwrap_or_default();
-            Answered { correct: correct(&t.question.answer, &values), values, work: trace.work }
+            let shown = trace.shown(t.table).unwrap_or_default();
+            let values = values(shown.iter().map(|s| Value::text(s)));
+            Answered { correct: correct(&t.question.answer, &values), values, shown, work: trace.work }
         })
         .collect()
 }
