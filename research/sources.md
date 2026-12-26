@@ -50,11 +50,11 @@
 | S43 | [The Hydra Effect](https://arxiv.org/abs/2307.15771) | 17.2 |
 | S44 | [Wu's Method can Boost Symbolic AI…](https://arxiv.org/abs/2404.06405) | 17.2 |
 | S45 | [Open Domain Question Answering over Tables via Dense Retrieval](https://arxiv.org/abs/2103.12011)（NQ-Tables） | 11.8 |
+| S46 | [GSM-Symbolic](https://arxiv.org/abs/2410.05229)（Mirzadeh ら） | 19.1、19.2 |
+| S47 | [AntiLeakBench](https://arxiv.org/abs/2412.13670) | 19.1、19.2 |
 
 S13 は論文本文を読めておらず、配布元の説明と、質問の見本15問で判断しました。S15 の数値は論文の要旨で確認しました。S12 と S14 も、本文は一部しか読めていません。
 
 S10 は二次的な報道で、Anthropic 自身の発表は確認していません。
 
 S32〜S45 の確かめ方は [17.6](17_他のモデルの検討_Claude_Opus5.6_B.md) に書きました。
-| S32 | [GSM-Symbolic](https://arxiv.org/abs/2410.05229)（Mirzadeh ら） | 19.1、19.2 |
-| S33 | [AntiLeakBench](https://arxiv.org/abs/2412.13670) | 19.1、19.2 |
