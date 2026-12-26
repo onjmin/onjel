@@ -59,7 +59,7 @@ def questions(d, path):
         for l in open(path, encoding='utf-8'):
             if l.strip():
                 q = json.loads(l)
-                yield q['id'], q['question'], q['table'], q.get('answer')
+                yield q['id'], q['question'], q['table'], (q['answer'], q.get('canon') or q['answer'])
     else:
         L = open(path, encoding='utf-8').read().split('\n')
         h = L[0].split('\t')
@@ -191,6 +191,7 @@ def main():
     ap.add_argument('--mode', choices=['direct', 'sql'], required=True)
     ap.add_argument('--q4', action='store_true', help='4ビットに縮めて読み込む')
     ap.add_argument('--limit', type=int, default=0)
+    ap.add_argument('--ids', default='', help='この番号の一覧（1行1つ）の質問だけ使う。版をまたいで同じ質問を測るため')
     ap.add_argument('--sample', type=int, default=0, help='質問を、種0で並べ替えた先頭の N 問だけ使う（測る前に固定する）')
     ap.add_argument('--rows', type=int, default=100, help='単体で見せる行の上限')
     ap.add_argument('--out', required=True)
@@ -205,6 +206,10 @@ def main():
     n = ok = 0; times = []
     with open(a.out + '.tsv', 'w', encoding='utf-8') as fp, open(a.out + '.jsonl', 'w', encoding='utf-8') as fj:
         qs = list(questions(a.data, a.questions))
+        if a.ids:
+            keep = [l.strip() for l in open(a.ids, encoding='utf-8') if l.strip()]
+            pos = {k: i for i, k in enumerate(keep)}
+            qs = sorted((x for x in qs if x[0] in pos), key=lambda x: pos[x[0]])
         if a.sample:
             import random
             random.Random(0).shuffle(qs); qs = qs[:a.sample]
@@ -223,7 +228,7 @@ def main():
                 sql, pred, err = run_sql(db, raw)
                 rec.update(sql=sql, error=err)
             dt = time.time() - t1; times.append(dt)
-            tgt = gold[qid] if ans is None else E.to_value_list(ans)
+            tgt = gold[qid] if ans is None else E.to_value_list(ans[0], ans[1])  # 配布の正解と同じく canon も使う
             good = bool(pred) and E.check_denotation(tgt, E.to_value_list(pred))
             n += 1; ok += good
             rec.update(raw=raw, pred=pred, correct=good, seconds=round(dt, 3), rows=len(body))
@@ -235,7 +240,7 @@ def main():
     s = {'model': a.model, 'mode': a.mode, 'q4': a.q4, 'questions': a.questions, 'n': n, 'correct': ok,
          'accuracy': round(ok / max(n, 1), 4), 'seconds_per_question': round(sum(times) / max(n, 1), 3),
          'load_seconds': round(t_load, 1), 'peak_gpu_mb': round(torch.cuda.max_memory_allocated() / 2**20),
-         'gpu': torch.cuda.get_device_name(0), 'rows_cap_direct': a.rows, 'sample': a.sample,
+         'gpu': torch.cuda.get_device_name(0), 'rows_cap_direct': a.rows, 'sample': a.sample, 'ids': a.ids,
          'prompt': PROMPT_DIRECT if a.mode == 'direct' else PROMPT_SQL}
     json.dump(s, open(a.out + '.summary.json', 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
     print(json.dumps({k: s[k] for k in ('model', 'mode', 'n', 'accuracy', 'seconds_per_question')}, ensure_ascii=False))
