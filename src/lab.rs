@@ -138,22 +138,33 @@ fn report(all: &[(&str, Vec<Life>)]) {
         row("仕事量(千)", lives, |o| o.work as f64 / 1000.0);
     }
     println!(" 後半{}課題の比較（人ごとの平均の、平均±標準誤差。差は先頭の条件との差）", TASKS / 2);
-    println!("  条件\t例の数\t差\t両方が解けた課題だけの例の数（先頭 → この条件）");
+    println!("  条件\t例の数\t差\t両方が解けた課題だけの比較（先頭 → この条件）");
     let late = |l: &Life| mean(&l.log[TASKS / 2..].iter().map(Outcome::cost).collect::<Vec<_>>());
     let base = &all[0].1;
     for (name, lives) in all {
         let own: Vec<f64> = lives.iter().map(late).collect();
         let diff: Vec<f64> = lives.iter().zip(base).map(|(a, b)| late(a) - late(b)).collect();
-        let (mut x, mut y) = (vec![], vec![]);
+        let (mut x, mut y, mut wx, mut wy) = (vec![], vec![], vec![], vec![]);
         for (a, b) in base.iter().zip(lives) {
             for (a, b) in a.log[TASKS / 2..].iter().zip(&b.log[TASKS / 2..]) {
                 if a.solved.is_some() && b.solved.is_some() {
                     x.push(a.cost());
                     y.push(b.cost());
+                    wx.push(a.work as f64 / 1000.0);
+                    wy.push(b.work as f64 / 1000.0);
                 }
             }
         }
-        println!("  {}\t{}\t{}\t{:.2} → {:.2}（{}課題）", name, stat(&own), stat(&diff), mean(&x), mean(&y), x.len());
+        println!(
+            "  {name}\t{}\t{}\t例 {:.2} → {:.2}、仕事量(千) {:.1} → {:.1}（{}課題）",
+            stat(&own),
+            stat(&diff),
+            mean(&x),
+            mean(&y),
+            mean(&wx),
+            mean(&wy),
+            x.len()
+        );
     }
 }
 
