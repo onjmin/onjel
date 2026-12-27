@@ -7,6 +7,21 @@ An intelligence designed as a replacement for Claude
 
 目標・制約・これまでにわかったことの根拠は [research/](research/README.md) にまとめています。
 
+## ブラウザーで試す
+
+**https://onjmin.github.io/onjel/**
+
+チャットの画面で、例を教え、覚えた手順を使い、次の版を監査できます。端末版と同じ Rust のコードを WebAssembly にしたものが、ブラウザーの中だけで動きます。教えた内容は外に送らず、そのブラウザーにだけ保存します。
+
+手元で動かすときは、本体を組み立てて `web/` に置き、静的なサーバーで開きます。
+
+```
+rustup target add wasm32-unknown-unknown
+cargo rustc --release --lib --crate-type cdylib --target wasm32-unknown-unknown
+cp target/wasm32-unknown-unknown/release/onjel.wasm web/
+python -m http.server -d web
+```
+
 ## 使い方
 
 ```

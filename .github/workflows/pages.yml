@@ -1,0 +1,43 @@
+# 画面（web/）と、onjel の本体（src/）を WebAssembly にしたものを、GitHub Pages で公開する
+name: pages
+
+on:
+  push:
+    branches: [main]
+    paths: ["web/**", "src/**", Cargo.toml, Cargo.lock, .github/workflows/pages.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+
+jobs:
+  pages:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    env:
+      CARGO_PROFILE_RELEASE_LTO: true
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 1
+      CARGO_PROFILE_RELEASE_PANIC: abort
+      CARGO_PROFILE_RELEASE_STRIP: true
+    steps:
+      - uses: actions/checkout@v7
+      - name: 本体を組み立てて、動くか確かめる
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo rustc --release --locked --lib --crate-type cdylib --target wasm32-unknown-unknown
+          cp target/wasm32-unknown-unknown/release/onjel.wasm web/
+          node web/check.mjs
+      - name: ブラウザーに残った古いファイルを使わせない
+        run: sed -i "s/?v=dev/?v=${GITHUB_SHA::7}/g" web/*.html web/*.js
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: web
+      - id: deploy
+        uses: actions/deploy-pages@v5
