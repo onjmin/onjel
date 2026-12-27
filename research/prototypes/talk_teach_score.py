@@ -26,11 +26,20 @@ def main():
             right[name, k] = np.array([np.mean([p == r['kind'] for p in r[key][k]]) for r in own])
     for x in sys.argv[3:]:
         name, path = x.split('=', 1)
-        for way in ('plain', 'gain'):
-            seen = [[] for _ in asks]
-            for r in read(path): seen[r['no']].append((r['shots'], int(np.argmax(r['scores'][way])) == r['kind']))
-            assert all(seen), '答えていない問題がある'
-            right[f'{name}（{way}）', str(seen[0][0][0])] = np.array([np.mean([ok for _, ok in s]) for s in seen])
+        got = read(path)
+        for way in got[0]['scores']:
+            raw, even = [[] for _ in asks], [[] for _ in asks]
+            for draw in sorted({r['draw'] for r in got}):
+                some = [r for r in got if r['draw'] == draw]
+                assert sorted(r['no'] for r in some) == list(range(len(asks))), '答えていない問題がある'
+                s = np.array([r['scores'][way] for r in some])
+                # いつも出やすい文に偏る分を、返し方ごとに揃える。onjel の点も、記録の場面での平均とばらつきで揃えてある
+                z = (s - s.mean(0)) / s.std(0)
+                for r, a, b in zip(some, s, z):
+                    raw[r['no']].append(int(a.argmax()) == r['kind'])
+                    even[r['no']].append(int(b.argmax()) == r['kind'])
+            right[f'{name}（{way}）', str(got[0]['shots'])] = np.array([np.mean(x) for x in raw])
+            right[f'{name}（{way}、偏りを揃える）', str(got[0]['shots'])] = np.array([np.mean(x) for x in even])
     each = np.unique(talk, return_inverse=True)[1]
     rng = np.random.default_rng(0)
     # 対話を取り直したときの、問題ごとの重み
