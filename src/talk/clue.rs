@@ -5,6 +5,7 @@
 //! 3. 結び付き：直前の発言の並びと、候補の並びの組
 //! 4. 記憶：経験した対話から似た発言を思い出し、そのときの返事と似ているか
 //! 5. 話題：会話で思い出す対話と、候補で思い出す対話が、同じか
+//! 6. 受け：相手の言葉を使った返事なら、その言葉の前後が、相手の発言と返事でどう変わったか
 //!
 //! どれが効くかは決めておかない。重みは [`super::learn`] が経験から決める。
 
@@ -16,16 +17,18 @@ use std::ops::Range;
 use unicode_normalization::UnicodeNormalization;
 
 /// 並びの長さの上限（文字）
-const LONGEST: usize = 4;
+pub const LONGEST: usize = 4;
 /// 一致した場所の種類。直前の発言、その前…の6つと、どこにもない
-const PLACES: usize = 7;
+pub const PLACES: usize = 7;
 /// 珍しさの段の数と、1段の幅（ビット）
 const RARES: usize = 8;
 const STEP: f32 = 2.25;
 /// 発言の始まりと終わりの印
-const EDGES: [char; 2] = ['\u{2}', '\u{3}'];
+pub const EDGES: [char; 2] = ['\u{2}', '\u{3}'];
 /// 経験にこの回数以上現れた並びだけを、結び付きに使う
-const KNOWN: u32 = 3;
+pub const KNOWN: u32 = 3;
+/// 返事の長さの段（文字）
+pub const CHARS: [usize; 7] = [5, 9, 13, 18, 25, 34, 45];
 /// 思い出すときの手がかりに使わない、ありふれた並び（現れた発言の数）
 const COMMON: u32 = 2000;
 /// 話題の向きを表す数の個数と、向きの大きさがこれより小さいほど控えめに見る量
@@ -55,6 +58,8 @@ type Topic = (Vec<f32>, f32);
 /// 発言1つ。並びは番号の順。
 pub struct Said {
     grams: Vec<Gram>,
+    /// 端の印も入れた文字
+    text: Vec<char>,
     chars: usize,
     size: f32,
     topic: Topic,
@@ -64,6 +69,16 @@ impl Said {
     /// 並びの番号と珍しさ
     pub fn bits(&self) -> impl Iterator<Item = (u32, f32)> + '_ {
         self.grams.iter().map(|g| (g.key, g.bits))
+    }
+
+    pub fn chars(&self) -> usize {
+        self.chars
+    }
+
+    /// 結び付きに使う並び。長さが `most` までのものと、発言の端にかかるもの
+    pub fn paired(&self, most: u8) -> Vec<u32> {
+        let fits = |g: &&Gram| g.count >= KNOWN && g.len > 1 && (g.len <= most || most > 0 && g.edge);
+        self.grams.iter().filter(fits).map(|g| g.key).collect()
     }
 }
 
@@ -85,7 +100,7 @@ impl Hasher for Plain {
 
 pub type Keyed<T> = HashMap<u32, T, BuildHasherDefault<Plain>>;
 
-fn mix(a: u64, b: u64) -> u64 {
+pub fn mix(a: u64, b: u64) -> u64 {
     let x = (a ^ b.rotate_left(32)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
     let x = (x ^ (x >> 29)).wrapping_add(b).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     x ^ (x >> 32)
@@ -94,9 +109,8 @@ fn mix(a: u64, b: u64) -> u64 {
 /// 発言に出てくる並び。番号・長さ・端にかかるか。同じものは1つにまとめる。
 type Key = (u32, u8, bool);
 
-fn keys(text: &str) -> (Vec<Key>, usize) {
-    let body = text.trim().nfkc().flat_map(char::to_lowercase);
-    let s: Vec<char> = [EDGES[0]].into_iter().chain(body).chain([EDGES[1]]).collect();
+fn keys(text: &str) -> (Vec<Key>, Vec<char>) {
+    let s: Vec<char> = [EDGES[0]].into_iter().chain(plain(text)).chain([EDGES[1]]).collect();
     let mut out: Vec<Key> = (1..=LONGEST)
         .flat_map(|n| s.windows(n))
         .map(|w| {
@@ -107,7 +121,12 @@ fn keys(text: &str) -> (Vec<Key>, usize) {
         .collect();
     out.sort_unstable();
     out.dedup();
-    (out, s.len() - 2)
+    (out, s)
+}
+
+/// 比べやすい形にした文字
+fn plain(text: &str) -> impl Iterator<Item = char> + '_ {
+    text.trim().nfkc().flat_map(char::to_lowercase)
 }
 
 /// 両方に出てくる並びの、`a` での番号
@@ -149,7 +168,7 @@ pub fn when(said: usize) -> u64 {
     bucket(said, &[3, 5, 9, 17, 24, 27, 29])
 }
 
-fn bucket(n: usize, edges: &[usize]) -> u64 {
+pub fn bucket(n: usize, edges: &[usize]) -> u64 {
     edges.iter().filter(|e| n >= **e).count() as u64
 }
 
@@ -163,7 +182,49 @@ pub struct Use {
     /// 思い出す発言の数
     pub recall: usize,
     pub topic: bool,
+    pub frame: bool,
 }
+
+/// 返事でそのまま使えそうな、相手の言葉
+pub struct Word {
+    pub text: Vec<char>,
+    /// 相手の発言での、その言葉の前後と、言葉の種類
+    asked: [u64; 6],
+}
+
+impl Word {
+    /// `known` は、その言葉が経験に現れた数
+    pub fn new(word: &str, said: &Said, kind: u64, known: usize) -> Word {
+        let text: Vec<char> = plain(word).collect();
+        let at = said.text.windows(text.len().max(1)).position(|w| w == text).unwrap_or(0);
+        let char = |i: usize| said.text.get(i).map_or(0, |c| *c as u64);
+        let (next, end) = (at + text.len(), said.text.len());
+        let pair = mix(char(next), char(next + 1));
+        let last = mix(char(end.saturating_sub(3)), char(end.saturating_sub(2)));
+        let asked = [char(next), pair, char(at.saturating_sub(1)), last, kind, u64::from((known as u32 + 1).ilog2())];
+        Word { text, asked }
+    }
+}
+
+/// 受けの手がかり。返事の中の言葉の、次の3文字までと、前の2文字と、両側。`near` は言葉の前の2文字と後の3文字
+pub fn frame(word: &Word, near: [char; 5], part: usize, slots: u32) -> impl Iterator<Item = u32> + '_ {
+    let [p2, p1, n1, n2, n3] = near.map(|c| c as u64);
+    let own = match part {
+        0 => mix(p1, 0),
+        1 => mix(p1, p2),
+        2 => mix(n1, 0),
+        3 => mix(n1, n2),
+        4 => mix(mix(n1, n2), n3),
+        _ => mix(mix(p1, n1), n2),
+    };
+    let half = mix(mix(8, part as u64), own);
+    let with = move |(i, a): (usize, &u64)| (mix(mix(half, i as u64 + 1), *a) >> (64 - slots)) as u32;
+    [(half >> (64 - slots)) as u32].into_iter().chain(word.asked.iter().enumerate().map(with))
+}
+
+/// 受けの手がかりの値と、部分の数
+pub const FRAME: f32 = 0.3;
+pub const PARTS: usize = 6;
 
 /// 並びが現れた対話の向きの和と、足すときに掛けた重み
 struct Sense {
@@ -181,7 +242,9 @@ pub struct Memory {
     index: Keyed<Vec<u32>>,
     sense: Keyed<Sense>,
     /// 発言の長さの平均
-    usual: f32,
+    pub usual: f32,
+    /// 経験した発言の数
+    pub total: usize,
 }
 
 impl Memory {
@@ -194,14 +257,15 @@ impl Memory {
             count: Keyed::default(),
             index: Keyed::default(),
             sense: Keyed::default(),
-            usual: found.iter().map(|f| f.1 as f32).sum::<f32>() / found.len().max(1) as f32,
+            usual: found.iter().map(|f| f.1.len() as f32 - 2.0).sum::<f32>() / found.len().max(1) as f32,
+            total: found.len(),
         };
         found.iter().flat_map(|f| &f.0).for_each(|k| *m.count.entry(k.0).or_default() += 1);
         for t in talks {
             let from = m.talks.last().map_or(0, |r| r.end);
             m.talks.push(from..from + t.text.len());
         }
-        m.said = found.into_par_iter().map(|(k, chars)| m.said(k, chars, texts.len())).collect();
+        m.said = found.into_par_iter().map(|(k, text)| m.said(k, text)).collect();
         if using.recall > 0 {
             m.index();
         }
@@ -212,6 +276,24 @@ impl Memory {
             m.said.iter_mut().zip(topics).for_each(|(s, t)| s.topic = t);
         }
         m
+    }
+
+    /// 話すのに要るものだけを持つ、経験の控え
+    pub fn light(count: impl Iterator<Item = (u32, u32)>, usual: f32, total: usize, talks: usize) -> Memory {
+        Memory {
+            said: vec![],
+            talks: vec![0..0; talks],
+            count: count.collect(),
+            index: Keyed::default(),
+            sense: Keyed::default(),
+            usual,
+            total,
+        }
+    }
+
+    /// 並びと、それが現れた発言の数
+    pub fn counts(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        self.count.iter().map(|(k, n)| (*k, *n))
     }
 
     fn index(&mut self) {
@@ -258,15 +340,21 @@ impl Memory {
         sized(sum)
     }
 
-    fn said(&self, keys: Vec<Key>, chars: usize, total: usize) -> Said {
+    /// 並びが現れた発言の数と、珍しさ（ビット）と、その段
+    pub fn rarity(&self, key: u32) -> (u32, f32, u8) {
+        let count = self.count.get(&key).copied().unwrap_or(0);
+        let bits = ((self.total as f32 + 1.0) / (count as f32 + 0.5)).log2().max(0.0);
+        (count, bits, ((bits / STEP) as usize).min(RARES - 1) as u8)
+    }
+
+    fn said(&self, keys: Vec<Key>, text: Vec<char>) -> Said {
         let gram = |(key, len, edge): Key| {
-            let count = self.count.get(&key).copied().unwrap_or(0);
-            let bits = ((total as f32 + 1.0) / (count as f32 + 0.5)).log2().max(0.0);
-            Gram { key, bits, rare: ((bits / STEP) as usize).min(RARES - 1) as u8, count, len, edge }
+            let (count, bits, rare) = self.rarity(key);
+            Gram { key, bits, rare, count, len, edge }
         };
         let grams: Vec<Gram> = keys.into_iter().map(gram).collect();
         let size = grams.iter().map(|g| g.bits * g.bits).sum::<f32>().sqrt();
-        Said { grams, chars, size, topic: (vec![], 0.0) }
+        Said { grams, chars: text.len() - 2, text, size, topic: (vec![], 0.0) }
     }
 
     /// 長さが `long` までで、`least` 個以上の発言に現れた並び
@@ -280,8 +368,8 @@ impl Memory {
 
     /// 経験にない発言を聞く
     pub fn hear(&self, text: &str) -> Said {
-        let (k, chars) = keys(text);
-        let mut s = self.said(k, chars, self.said.len());
+        let (k, text) = keys(text);
+        let mut s = self.said(k, text);
         s.topic = self.topic(&s.grams, None);
         s
     }
@@ -318,8 +406,10 @@ impl Memory {
 pub struct Scene<'a> {
     memory: &'a Memory,
     /// ここまでの発言。最後が、返事をする相手の発言。
-    context: &'a [Said],
+    context: &'a [&'a Said],
     like: &'a [(u32, f32)],
+    /// 直前の発言の、返事で使えそうな言葉。長い順
+    words: &'a [Word],
     using: Use,
     /// 重みの置き場所の数（2の何乗か）
     slots: u32,
@@ -335,14 +425,21 @@ pub struct View {
     own: Vec<u32>,
 }
 
-fn slot(kind: u64, a: u64, b: u64, slots: u32) -> u32 {
+pub fn slot(kind: u64, a: u64, b: u64, slots: u32) -> u32 {
     (mix(mix(kind, a), b) >> (64 - slots)) as u32
 }
 
 impl<'a> Scene<'a> {
-    pub fn new(memory: &'a Memory, context: &'a [Said], like: &'a [(u32, f32)], using: Use, slots: u32) -> Self {
-        let mut s = Scene { memory, context, like, using, slots, asked: vec![], topic: (vec![], 0.0) };
-        s.asked = context.last().map(|l| s.paired(l)).unwrap_or_default();
+    pub fn new(
+        memory: &'a Memory,
+        context: &'a [&'a Said],
+        like: &'a [(u32, f32)],
+        words: &'a [Word],
+        using: Use,
+        slots: u32,
+    ) -> Self {
+        let mut s = Scene { memory, context, like, words, using, slots, asked: vec![], topic: (vec![], 0.0) };
+        s.asked = context.last().map(|l| l.paired(using.pairs)).unwrap_or_default();
         if using.topic {
             let mut sum = vec![0.0f32; WIDE];
             for said in context {
@@ -355,12 +452,6 @@ impl<'a> Scene<'a> {
 
     fn slot(&self, kind: u64, a: u64, b: u64) -> u32 {
         slot(kind, a, b, self.slots)
-    }
-
-    fn paired(&self, s: &Said) -> Vec<u32> {
-        let most = self.using.pairs;
-        let fits = |g: &&Gram| g.count >= KNOWN && g.len > 1 && (g.len <= most || most > 0 && g.edge);
-        s.grams.iter().filter(fits).map(|g| g.key).collect()
     }
 
     pub fn view(&self, reply: &Said) -> View {
@@ -386,7 +477,19 @@ impl<'a> Scene<'a> {
         if self.using.topic {
             say(7, &self.topics(reply));
         }
-        View { clues, own: self.paired(reply) }
+        if self.using.frame && !self.words.is_empty() {
+            let found = |w: &'a Word| reply.text.windows(w.text.len()).position(|t| t == w.text).map(|at| (w, at));
+            match self.words.iter().find_map(found) {
+                None => clues.push((self.slot(9, 0, 0), 1.0)),
+                Some((w, at)) => {
+                    let char = |i: usize| reply.text.get(i).copied().unwrap_or(EDGES[1]);
+                    let to = at + w.text.len();
+                    let near = [char(at.saturating_sub(2)), char(at - 1), char(to), char(to + 1), char(to + 2)];
+                    clues.extend((0..PARTS).flat_map(|p| frame(w, near, p, self.slots)).map(|s| (s, FRAME)));
+                }
+            }
+        }
+        View { clues, own: reply.paired(self.using.pairs) }
     }
 
     /// 候補の特徴を1つずつ渡す
@@ -420,7 +523,6 @@ impl<'a> Scene<'a> {
 
     /// 形。候補の長さと、会話のどのあたりか、前の発言の長さとの組。候補の並びと、会話のどのあたりかの組。
     fn shape(&self, reply: &Said, out: &mut Vec<Clue>) {
-        const CHARS: [usize; 7] = [5, 9, 13, 18, 25, 34, 45];
         let size = bucket(reply.chars, &CHARS);
         let when = when(self.context.len());
         out.push((self.slot(2, size, when), 1.0));
@@ -453,7 +555,7 @@ impl<'a> Scene<'a> {
     /// 数で表せる手がかりを1列に並べる。比べる相手の網に、onjel と同じ手がかりを渡すのに使う。
     pub fn numbers(&self, reply: &Said) -> Vec<f32> {
         let chars = |s: Option<&Said>| s.map_or(0.0, |s| s.chars as f32 / 20.0);
-        let mut back = self.context.iter().rev();
+        let mut back = self.context.iter().rev().copied();
         let mut out: Vec<f32> = self.echo(reply).into_iter().flatten().flatten().collect();
         out.extend(self.memory(reply));
         out.extend(self.topics(reply));

@@ -3,6 +3,7 @@
     python -I -X utf8 research/prototypes/talk_split.py real-persona-chat-v1.0.0.zip 出力のフォルダ
 
     learn-s種.jsonl : 学ぶ対話。種で並べ替えた6,400対話。段は先頭の 400・1,600・6,400対話
+    learn-all.jsonl : 段2の試作（21.11）が学ぶ対話。開発用と試験の対話を除いた全部。話者は分けていない
     dev.jsonl       : 開発用の問題。どの系の設定も、これだけで選ぶ
     test.jsonl      : 試験の問題。設定を research/21 に記録した後に、1回だけ測る
 
@@ -89,6 +90,10 @@ def main():
         order = learn[:]
         Rng(100 + s).shuffle(order)
         write(f'{to}/learn-s{s}.jsonl', order[:LEAST[0]])
+    held = {t['id'] for t in dev + test}
+    rest = [t for t in talks if t['id'] not in held]
+    Rng(100).shuffle(rest)
+    write(f'{to}/learn-all.jsonl', rest)
     for name, own, s in (('dev', dev, 11), ('test', test, 12)):
         rows = list(questions(own, Rng(s)))
         write(f'{to}/{name}.jsonl', rows)

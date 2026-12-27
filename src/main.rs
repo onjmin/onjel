@@ -23,6 +23,9 @@ onjel — 例で意図を伝えると手順を見つけ、使うほど語彙が�
   onjel show                 監査票を見る
   onjel approve 理由         承認して公開する
   onjel reject 理由          却下する（いまの版のまま）
+  onjel study                対話の記録（--learn 一覧）から、雑談のしかたを学ぶ
+  onjel talk                 雑談する（先に study が要る）
+
   onjel experiment 種類      learn / shift / control / improve / drift / reach / tune / dev / topics / holdout / versions / train / candidates / talk / talk-clues
 
 値は [1,2,3] か 5 か \"abc\"（文字コードのリスト）。
@@ -70,6 +73,20 @@ fn start() -> Result<(), String> {
     let dump = option(&mut args, "--dump")?;
     let set = option(&mut args, "--set")?.unwrap_or_default();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let voice = Path::new(&dir).join("talk.bin");
+    if let ["study"] | ["talk"] | ["experiment", "say"] = args.as_slice() {
+        let need = |x: Option<String>, name: &str| x.ok_or(format!("{name} でファイルを指定してください"));
+        return match args[0] {
+            "study" => talk::trial::study(Path::new(&need(learned, "--learn")?), &set, &voice),
+            "talk" => small_talk(&voice),
+            _ => talk::trial::say(
+                &voice,
+                Path::new(&need(questions, "--questions")?),
+                &set,
+                learned.as_deref().map(Path::new),
+            ),
+        };
+    }
     if let ["experiment", kind @ ("talk" | "talk-clues")] = args.as_slice() {
         let need = |x: Option<String>, name: &str| x.ok_or(format!("{name} でファイルを指定してください"));
         let (learned, questions) = (need(learned, "--learn")?, need(questions, "--questions")?);
@@ -181,6 +198,23 @@ fn pretty(v: &Val, text: bool) -> String {
             s.map_or(v.to_string(), |s| format!("\"{s}\""))
         }
         _ => v.to_string(),
+    }
+}
+
+/// 端末で雑談する。空の行で終わる
+fn small_talk(voice: &Path) -> Result<(), String> {
+    let voice =
+        talk::trial::load(voice).map_err(|e| format!("{e}\n先に onjel study で、対話の記録から学ばせてください"))?;
+    let (mut chat, config) = (talk::chat::Chat::default(), talk::speak::Config::default());
+    println!("onjel: {}", talk::speak::HELLO[1]);
+    loop {
+        print!("> ");
+        std::io::stdout().flush().map_err(|e| e.to_string())?;
+        let mut line = String::new();
+        if std::io::stdin().lock().read_line(&mut line).map_err(|e| e.to_string())? == 0 || line.trim().is_empty() {
+            return Ok(());
+        }
+        println!("onjel: {}", chat.answer(&voice, &config, line.trim()));
     }
 }
 

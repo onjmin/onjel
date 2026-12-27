@@ -4,7 +4,7 @@
 //! ありそうな返事とみなす。同じ文字が出てこなくても、似た流れで使われる言葉どうしは、向きが近くなる。
 
 use super::clue::{Keyed, Memory, Said, when};
-use super::learn::{GREETING, chances, wrong};
+use super::learn::{Task, chances};
 use crate::rng::Rng;
 use rayon::prelude::*;
 
@@ -14,6 +14,8 @@ const BACK: usize = 6;
 const WHEN: usize = 8;
 /// 同時に直すときの、区画の数
 const PARTS: usize = 64;
+/// 学び始めの、重みの動きにくさ
+const FIRM: f32 = 0.01;
 
 /// 発言に含まれる、向きを持つ並びの行と、その重さ
 type Bag = Vec<(u32, f32)>;
@@ -45,7 +47,7 @@ impl Default for Config {
 }
 
 pub struct Net {
-    wide: usize,
+    pub wide: usize,
     rows: Keyed<u32>,
     /// 並びの向き。聞く側と返す側で分けて持つ。
     ask: Vec<f32>,
@@ -67,7 +69,7 @@ fn add(to: &mut [f32], from: &[f32], by: f32) {
 }
 
 impl Net {
-    fn new(memory: &Memory, config: &Config, seed: u64) -> Net {
+    pub fn new(memory: &Memory, config: &Config, seed: u64) -> Net {
         let wide = config.wide;
         // 番号の順に並んでいるので、よく出る並びが散らばり、分けて直すときに偏らない
         let known = memory.known(config.long, config.least);
@@ -84,6 +86,22 @@ impl Net {
             ask,
             gate: (0..(BACK + WHEN) * wide).map(gate).collect(),
         }
+    }
+
+    /// 向きを持つ並びと、重みの表（聞く側・返す側・門）
+    pub fn parts(&self) -> (Vec<u32>, Vec<&[f32]>) {
+        let mut rows: Vec<(u32, u32)> = self.rows.iter().map(|(k, r)| (*r, *k)).collect();
+        rows.sort_unstable();
+        (rows.into_iter().map(|r| r.1).collect(), vec![&self.ask, &self.say, &self.gate])
+    }
+
+    pub fn from_parts(wide: usize, rows: Vec<u32>, tables: Vec<Vec<f32>>) -> Result<Net, String> {
+        let size = rows.len() * wide;
+        let [ask, say, gate]: [Vec<f32>; 3] = tables.try_into().map_err(|_| "網の表が足りません")?;
+        if ask.len() != size || say.len() != size || gate.len() != (BACK + WHEN) * wide {
+            return Err("網の大きさが揃っていません".into());
+        }
+        Ok(Net { wide, rows: rows.into_iter().enumerate().map(|(i, k)| (k, i as u32)).collect(), ask, say, gate })
     }
 
     pub fn size(&self) -> usize {
@@ -114,9 +132,14 @@ impl Net {
     }
 
     /// 会話の向き
-    pub fn asked(&self, context: &[Said], when: usize) -> Vec<f32> {
+    pub fn asked(&self, context: &[&Said], when: usize) -> Vec<f32> {
         let back: Vec<Vec<f32>> = context.iter().rev().take(BACK).map(|s| self.lean(&self.ask, &self.bag(s))).collect();
         self.join(back.iter().map(Vec::as_slice), when)
+    }
+
+    /// 並びの、返す側の向き
+    pub fn say(&self, key: u32) -> Option<&[f32]> {
+        self.rows.get(&key).map(|r| &self.say[*r as usize * self.wide..][..self.wide])
     }
 
     /// 返事の向き
@@ -125,66 +148,53 @@ impl Net {
     }
 }
 
-/// 1場面。新しい順の発言、会話のどのあたりか、候補。発言は、経験した発言の番号で表す。
-struct Ask {
-    back: Vec<usize>,
-    when: usize,
-    /// 本物、別の対話の返事（`far` 個）、同じ対話の後の返事の順
-    replies: Vec<usize>,
-    far: usize,
-}
-
-/// 学ぶときだけ要る控え
-struct Teach {
+/// 学ぶときだけ要る控え。
+///
+/// 経験した対話で、本物の返事の向きを会話の向きに近づけ、混ぜた返事を遠ざける。手がかりの重みとは別に学ぶ。
+/// 一緒に学ぶと、網が経験した場面を丸覚えして、手がかりの重みが育たない。
+pub struct Teach {
     bags: Vec<Bag>,
     /// 重みごとの、これまでに直した量の二乗の和（聞く側・返す側・門）
     square: [Vec<f32>; 3],
     /// 分けた区画ごとの、いまの組で直す量
     slope: [Vec<Vec<f32>>; 2],
-}
-
-/// 経験した対話で、本物の返事の向きを会話の向きに近づけ、混ぜた返事を遠ざける。
-///
-/// 手がかりの重みとは別に学ぶ。一緒に学ぶと、網が経験した場面を丸覚えして、手がかりの重みが育たない。
-pub fn learn(memory: &Memory, config: &super::learn::Config, seed: u64) -> Net {
-    let mut net = Net::new(memory, &config.net, seed);
-    let part = net.rows.len().div_ceil(PARTS).max(1) * net.wide;
-    let slope = || net.ask.chunks(part).map(|c| vec![0.0; c.len()]).collect();
-    let mut teach = Teach {
-        bags: memory.said.par_iter().map(|s| net.bag(s)).collect(),
-        square: [vec![0.01; net.ask.len()], vec![0.01; net.say.len()], vec![0.01; net.gate.len()]],
-        slope: [slope(), slope()],
-    };
-    let mut order: Vec<(usize, usize)> =
-        memory.talks.iter().enumerate().flat_map(|(t, r)| (r.start + GREETING..r.end).map(move |i| (t, i))).collect();
-    let mut rng = Rng::new(seed ^ 0x7465616368);
-    for epoch in 0..config.net.epochs {
-        rng.shuffle(&mut order);
-        for batch in order.chunks(config.net.batch) {
-            let ask = |(t, at): &(usize, usize)| {
-                let own = &memory.talks[*t];
-                let rng = Rng::new(seed ^ ((epoch as u64) << 40) ^ ((*at as u64) << 8));
-                let [far, near] = wrong(&memory.talks, own, *at, config, rng);
-                Ask {
-                    back: (own.start..*at).rev().take(BACK).collect(),
-                    when: when(at - own.start) as usize,
-                    far: far.len(),
-                    replies: [*at].into_iter().chain(far).chain(near).collect(),
-                }
-            };
-            let asks: Vec<Ask> = batch.par_iter().map(ask).collect();
-            teach.step(&mut net, &asks, &config.net, rng.bits());
-        }
-    }
-    net
+    rng: Rng,
 }
 
 impl Teach {
+    pub fn new(net: &Net, seed: u64) -> Teach {
+        let part = net.rows.len().div_ceil(PARTS).max(1) * net.wide;
+        let slope = || net.ask.chunks(part).map(|c| vec![0.0; c.len()]).collect();
+        Teach {
+            bags: vec![],
+            square: [vec![FIRM; net.ask.len()], vec![FIRM; net.say.len()], vec![FIRM; net.gate.len()]],
+            slope: [slope(), slope()],
+            rng: Rng::new(seed ^ 0x7465616368),
+        }
+    }
+
+    pub fn loosen(&mut self, keep: f32) {
+        self.square.iter_mut().flatten().for_each(|s| *s = FIRM.max(*s * keep));
+    }
+
+    pub fn run(&mut self, net: &mut Net, memory: &Memory, config: &Config, tasks: &[Task]) {
+        let more: Vec<Bag> = memory.said[self.bags.len()..].par_iter().map(|s| net.bag(s)).collect();
+        self.bags.extend(more);
+        for batch in tasks.chunks(config.batch) {
+            let seed = self.rng.bits();
+            self.step(net, batch, config, seed);
+        }
+    }
+
     /// 1組の場面で、重みを1回直す
-    fn step(&mut self, net: &mut Net, asks: &[Ask], config: &Config, seed: u64) {
+    fn step(&mut self, net: &mut Net, asks: &[Task], config: &Config, seed: u64) {
         let wide = net.wide;
+        let back = |a: &'_ Task| a.context.iter().rev().take(BACK).copied().collect::<Vec<usize>>();
+        let backs: Vec<Vec<usize>> = asks.iter().map(back).collect();
+        let whens: Vec<usize> = asks.iter().map(|a| when(a.context.len()) as usize).collect();
         // この組に出る発言に、席の番号を付ける
-        let mut sitting: Vec<usize> = asks.iter().flat_map(|a| a.back.iter().chain(&a.replies)).copied().collect();
+        let mut sitting: Vec<usize> =
+            asks.iter().zip(&backs).flat_map(|(a, b)| b.iter().chain(&a.replies)).copied().collect();
         sitting.sort_unstable();
         sitting.dedup();
         let seat = |i: usize| sitting.binary_search(&i).unwrap();
@@ -197,16 +207,16 @@ impl Teach {
         let kept: Vec<Bag> = sitting.par_iter().map(keep).collect();
         let [ask, say] =
             [&net.ask, &net.say].map(|t| kept.par_iter().map(|b| net.lean(t, b)).collect::<Vec<Vec<f32>>>());
-        let join = |a: &Ask| net.join(a.back.iter().map(|i| &ask[seat(*i)][..]), a.when);
-        let asked: Vec<Vec<f32>> = asks.par_iter().map(join).collect();
+        let join = |(b, when): (&Vec<usize>, &usize)| net.join(b.iter().map(|i| &ask[seat(*i)][..]), *when);
+        let asked: Vec<Vec<f32>> = backs.par_iter().zip(&whens).map(join).collect();
         let real: Vec<usize> = asks.iter().map(|a| seat(a.replies[0])).collect();
         // 場面ごとの、候補の点を上げたい量。最後の並びは、組の中のほかの場面の本物の返事に対するもの
         let push = |k: usize| {
             let (a, u) = (&asks[k], &asked[k]);
             let scores: Vec<f32> = a.replies.iter().map(|i| dot(u, &say[seat(*i)])).collect();
             let mut push = vec![0.0; scores.len()];
-            for group in [1..1 + a.far, 1 + a.far..scores.len()].into_iter().filter(|g| !g.is_empty()) {
-                let own: Vec<usize> = [0].into_iter().chain(group).collect();
+            for group in &a.groups {
+                let own: Vec<usize> = [0].into_iter().chain(group.clone()).collect();
                 let p = chances(&own.iter().map(|i| scores[*i]).collect::<Vec<_>>());
                 own.iter().zip(p).for_each(|(i, p)| push[*i] += if *i == 0 { 1.0 - p } else { -p });
             }
@@ -228,14 +238,14 @@ impl Teach {
         let mut gate = vec![0.0f32; net.gate.len()];
         for (k, a) in asks.iter().enumerate() {
             a.replies.iter().zip(&push[k]).for_each(|(i, p)| add(&mut moves[1][seat(*i)], &asked[k], *p));
-            for (at, i) in a.back.iter().enumerate() {
+            for (at, i) in backs[k].iter().enumerate() {
                 let (s, g) = (seat(*i), at * wide);
                 for d in 0..wide {
                     moves[0][s][d] += turns[k][d] * net.gate[g + d];
                     gate[g + d] += turns[k][d] * ask[s][d];
                 }
             }
-            add(&mut gate[(BACK + a.when) * wide..][..wide], &turns[k], 1.0);
+            add(&mut gate[(BACK + whens[k]) * wide..][..wide], &turns[k], 1.0);
         }
         let own = |j: usize| {
             let mut dv = vec![0.0; wide];

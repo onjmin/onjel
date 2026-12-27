@@ -2,8 +2,10 @@
 //!
 //! 学ぶ対話と問題は、research/prototypes/talk_split.py が作る。
 
+use super::chat::Chat;
 use super::clue::{Memory, Said, Scene};
 use super::learn::{Config, GREETING, learn, wrong};
+use super::speak::{self, Look, Phrases, Practice, Reply, Voice};
 use super::{Question, Talk};
 use crate::rng::Rng;
 use rayon::prelude::*;
@@ -19,9 +21,9 @@ fn read<T: DeserializeOwned>(path: &Path) -> Result<Vec<T>, String> {
     text.lines().map(|l| serde_json::from_str(l).map_err(|e| fail(&e))).collect()
 }
 
-/// 学び方と、経験する対話の数、種
-pub fn configure(text: &str) -> Result<(Config, usize, u64), String> {
-    let (mut c, mut talks, mut seed) = (Config::default(), usize::MAX, 1);
+/// 学び方と、自分で返事を作ってみる量、経験する対話の数、種
+pub fn configure(text: &str) -> Result<(Config, Practice, usize, u64), String> {
+    let (mut c, mut practice, mut talks, mut seed) = (Config::default(), Practice::default(), usize::MAX, 1);
     for pair in text.split(',').filter(|p| !p.is_empty()) {
         let (k, v) = pair.split_once('=').ok_or("--set は「名前=値,…」の形にしてください")?;
         let n: f64 = v.parse().map_err(|_| format!("{k} の値が読めません"))?;
@@ -51,14 +53,23 @@ pub fn configure(text: &str) -> Result<(Config, usize, u64), String> {
             "drop" => c.net.drop = n as f32,
             "mates" => c.net.mates = n as f32,
             "trust" => c.net.trust = n as f32,
+            "rounds" => practice.rounds = n as usize,
+            "spots" => practice.spots = n as usize,
+            "short" => practice.short[0] = n as f32,
+            "short-tries" => practice.short[1] = n as f32,
+            "keep" => practice.keep = n as f32,
+            "each" => practice.each = n as usize,
+            "akin" => practice.akin = n as usize,
+            "usual" => practice.config.usual = n as f32,
+            "beam" => practice.config.beam = n as usize,
             _ => return Err(format!("{k} という設定はありません")),
         }
     }
-    Ok((c, talks, seed))
+    Ok((c, practice, talks, seed))
 }
 
 pub fn run(learned: &Path, questions: &Path, set: &str, dump: Option<&str>) -> Result<(), String> {
-    let (config, most, seed) = configure(set)?;
+    let (config, _, most, seed) = configure(set)?;
     let mut talks: Vec<Talk> = read(learned)?;
     talks.truncate(most);
     let questions: Vec<Question> = read(questions)?;
@@ -92,6 +103,93 @@ pub fn run(learned: &Path, questions: &Path, set: &str, dump: Option<&str>) -> R
     Ok(())
 }
 
+/// 対話から学び、学んだものをファイルに残す
+pub fn study(learned: &Path, set: &str, to: &Path) -> Result<(), String> {
+    let (config, practice, most, seed) = configure(set)?;
+    let mut talks: Vec<Talk> = read(learned)?;
+    talks.truncate(most);
+    let start = Instant::now();
+    let bytes =
+        Voice::learn(&talks, &config, &practice, seed, |s| println!("{:.0}秒 {s}", start.elapsed().as_secs_f64()))
+            .to_bytes();
+    let fail = |e: std::io::Error| format!("{}: {e}", to.display());
+    to.parent().map_or(Ok(()), std::fs::create_dir_all).map_err(fail)?;
+    std::fs::write(to, &bytes).map_err(fail)?;
+    let seconds = start.elapsed().as_secs_f64();
+    println!("{}対話から学びました（{seconds:.0}秒、{}MB）", talks.len(), bytes.len() / 1_000_000);
+    Ok(())
+}
+
+pub fn load(from: &Path) -> Result<Voice, String> {
+    let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", from.display());
+    Voice::from_bytes(&std::fs::read(from).map_err(|e| fail(&e))?).map_err(|e| fail(&e))
+}
+
+/// 会話の続きを作らせて読む。問題の一覧（JSONL）なら `step` 個おきに本物の返事と並べ、話しかけの一覧なら全部に返事をする
+pub fn say(from: &Path, questions: &Path, set: &str, learned: Option<&Path>) -> Result<(), String> {
+    let mut c = speak::Config::default();
+    let (mut step, mut show, mut words) = (1usize, 1usize, false);
+    for pair in set.split(',').filter(|p| !p.is_empty()) {
+        let (k, v) = pair.split_once('=').ok_or("--set は「名前=値,…」の形にしてください")?;
+        let n: f32 = v.parse().map_err(|_| format!("{k} の値が読めません"))?;
+        match k {
+            "window" => c.window = n as usize,
+            "people" => c.people = n as usize,
+            "usual" => c.usual = n,
+            "blur" => c.blur = n,
+            "beam" => c.beam = n as usize,
+            "most" => c.most = n as usize,
+            "step" => step = n as usize,
+            "show" => show = n as usize,
+            "words" => words = n != 0.0,
+            _ => return Err(format!("{k} という設定はありません")),
+        }
+    }
+    let mut voice = load(from)?;
+    if let Some(learned) = learned {
+        // 選び方はそのままで、言い回しだけを数えなおす
+        voice.phrases = Phrases::new(&read::<Talk>(learned)?);
+    }
+    let asks: Vec<(Vec<String>, Option<String>)> = if questions.extension().is_some_and(|e| e == "jsonl") {
+        let all: Vec<Question> = read(questions)?;
+        let own = all.into_iter().filter(|q| q.kind == "other").step_by(step);
+        own.map(|q| (q.context, Some(q.choices[q.answer].clone()))).collect()
+    } else {
+        let text = std::fs::read_to_string(questions).map_err(|e| format!("{}: {e}", questions.display()))?;
+        text.lines().step_by(step).map(|l| (vec![l.to_string()], None)).collect()
+    };
+    let start = Instant::now();
+    // 話しかけの一覧には、それぞれ初めて話す相手として返事をする
+    let answer = |look: &mut Look, (context, real): &(Vec<String>, Option<String>)| match real {
+        Some(_) => voice.say(context, &c, look),
+        None => Chat::default().ideas(&voice, &c, &context[0]),
+    };
+    let replies: Vec<Vec<Reply>> = asks.par_iter().map_init(Look::default, answer).collect();
+    let time = start.elapsed().as_secs_f64();
+    for ((context, real), replies) in asks.iter().zip(&replies) {
+        let from = if real.is_some() { context.len().saturating_sub(2) } else { context.len() - 1 };
+        context[from..].iter().for_each(|s| println!("　{s}"));
+        if words {
+            println!(
+                "使えそうな言葉 {:?}",
+                voice.phrases.words(&speak::tidy(&context[context.len() - 1]), &mut Default::default())
+            );
+        }
+        for r in replies.iter().take(show) {
+            println!("→ {}　（点 {:.1}、出やすさ {:.1}）", r.text, r.score, r.usual);
+        }
+        real.iter().for_each(|r| println!("本物 {r}"));
+        println!();
+    }
+    println!(
+        "{}個、1個あたり {:.2}秒（{}スレッド）",
+        asks.len(),
+        time * rayon::current_num_threads() as f64 / asks.len().max(1) as f64,
+        rayon::current_num_threads()
+    );
+    Ok(())
+}
+
 /// 網が一度に読む対話の数。混ぜる返事をこの中から選ぶと、網は発言を1回ずつ読めば済む。
 const TOGETHER: usize = 16;
 
@@ -101,7 +199,7 @@ const TOGETHER: usize = 16;
 /// - `.learn.f32`：上の候補ごとの手がかり
 /// - `.ask.f32`：問題の候補ごとの手がかり
 pub fn clues(learned: &Path, questions: &Path, set: &str, dump: &str) -> Result<(), String> {
-    let (config, most, seed) = configure(set)?;
+    let (config, _, most, seed) = configure(set)?;
     let mut talks: Vec<Talk> = read(learned)?;
     talks.truncate(most);
     let questions: Vec<Question> = read(questions)?;
@@ -112,7 +210,8 @@ pub fn clues(learned: &Path, questions: &Path, set: &str, dump: &str) -> Result<
         let own = &memory.talks[*t];
         let among = &memory.talks[t / TOGETHER * TOGETHER..(t / TOGETHER * TOGETHER + TOGETHER).min(talks.len())];
         let like = memory.recall(&memory.said[at - 1], config.using.recall, own, sums);
-        let scene = Scene::new(&memory, &memory.said[own.start..*at], &like, config.using, config.slots);
+        let context: Vec<&Said> = memory.said[own.start..*at].iter().collect();
+        let scene = Scene::new(&memory, &context, &like, &[], config.using, config.slots);
         let [mut far, mut near] = wrong(among, own, *at, &config, Rng::new(seed ^ ((*at as u64) << 8)))
             .map(|w| w.into_iter().map(|i| i as i32).collect::<Vec<_>>());
         far.resize(config.others, -1);
@@ -136,7 +235,8 @@ pub fn clues(learned: &Path, questions: &Path, set: &str, dump: &str) -> Result<
     let ask = |q: &Question| {
         let context: Vec<Said> = q.context.iter().map(|t| memory.hear(t)).collect();
         let like = memory.recall(&context[context.len() - 1], config.using.recall, &(0..0), &mut Vec::new());
-        let scene = Scene::new(&memory, &context, &like, config.using, config.slots);
+        let context: Vec<&Said> = context.iter().collect();
+        let scene = Scene::new(&memory, &context, &like, &[], config.using, config.slots);
         q.choices.iter().flat_map(|c| scene.numbers(&memory.hear(c))).collect::<Vec<f32>>()
     };
     let rows: Vec<Vec<f32>> = questions.par_iter().map(ask).collect();

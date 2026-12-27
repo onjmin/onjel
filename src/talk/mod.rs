@@ -6,11 +6,19 @@
 //! - [`clue`]  手がかり（一致、形、結び付き、記憶、話題）
 //! - [`net`]   言葉の近さを学ぶ小さな網
 //! - [`learn`] 重みの学習と、選び方
+//! - [`draft`] 書きかけの返事に、選び方と同じ点を付ける
+//! - [`speak`] 返事を作る
+//! - [`chat`]  雑談の相手をする
+//! - [`keep`]  学んだものの書き出しと読み戻し
 //! - [`trial`] 実験
 
+pub mod chat;
 pub mod clue;
+pub mod draft;
+pub mod keep;
 pub mod learn;
 pub mod net;
+pub mod speak;
 pub mod trial;
 
 use serde::Deserialize;
@@ -19,6 +27,9 @@ use serde::Deserialize;
 #[derive(Clone, Debug, Deserialize)]
 pub struct Talk {
     pub id: u32,
+    /// 話した2人
+    #[serde(default)]
+    pub who: Vec<String>,
     pub text: Vec<String>,
 }
 
