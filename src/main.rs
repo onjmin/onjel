@@ -5,7 +5,7 @@ use onjel::lang::{Prim, Val, parse_prog, parse_vals, run, show};
 use onjel::rng::Rng;
 use onjel::search::{Example, search};
 use onjel::store::{Store, ticket};
-use onjel::table;
+use onjel::{table, talk};
 use std::io::{BufRead, Write};
 use std::path::Path;
 
@@ -23,7 +23,7 @@ onjel — 例で意図を伝えると手順を見つけ、使うほど語彙が�
   onjel show                 監査票を見る
   onjel approve 理由         承認して公開する
   onjel reject 理由          却下する（いまの版のまま）
-  onjel experiment 種類      learn / shift / control / improve / drift / reach / tune / dev / topics / holdout / versions / train / candidates
+  onjel experiment 種類      learn / shift / control / improve / drift / reach / tune / dev / topics / holdout / versions / train / candidates / talk / talk-clues
 
 値は [1,2,3] か 5 か \"abc\"（文字コードのリスト）。
   --dir フォルダ   状態の置き場所（既定は state）
@@ -32,7 +32,7 @@ onjel — 例で意図を伝えると手順を見つけ、使うほど語彙が�
   --topics ファイル 表を分野に分けたファイル（topics で使う）
   --split ファイル 取り置く質問の一覧（holdout で使う）
   --versions 場所  評価の版のフォルダ（versions で使う。作り方は wtq_versions.py）
-  --learn 一覧     学ぶ問題の JSONL（train で使う。作り方は m2_split.py）
+  --learn 一覧     学ぶ問題の JSONL（train で使う。作り方は m2_split.py）。talk では、学ぶ対話（talk_split.py）
   --questions 一覧 測る問題の JSONL（train で使う）。candidates では、候補を書き出す問題（「,」で区切って並べられる）
   --dump ファイル  reach・dev・topics・holdout の結果を書き出す
   --set 名前=値,…  tune・dev・topics・holdout の学び方を変える（rounds、rate、tasks など）";
@@ -68,8 +68,18 @@ fn start() -> Result<(), String> {
     let learned = option(&mut args, "--learn")?;
     let questions = option(&mut args, "--questions")?;
     let dump = option(&mut args, "--dump")?;
-    let setup = table::trial::configure(&option(&mut args, "--set")?.unwrap_or_default())?;
+    let set = option(&mut args, "--set")?.unwrap_or_default();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    if let ["experiment", kind @ ("talk" | "talk-clues")] = args.as_slice() {
+        let need = |x: Option<String>, name: &str| x.ok_or(format!("{name} でファイルを指定してください"));
+        let (learned, questions) = (need(learned, "--learn")?, need(questions, "--questions")?);
+        let (learned, questions) = (Path::new(&learned), Path::new(&questions));
+        return match *kind {
+            "talk" => talk::trial::run(learned, questions, &set, dump.as_deref()),
+            _ => talk::trial::clues(learned, questions, &set, &need(dump, "--dump")?),
+        };
+    }
+    let setup = table::trial::configure(&set)?;
     let store = || Store::open(&dir);
     match args.as_slice() {
         ["teach"] => teach(&store()?, None, budget),
@@ -145,7 +155,7 @@ fn start() -> Result<(), String> {
                 }
                 _ => {
                     return Err(
-                        "実験の種類は learn / shift / control / improve / drift / reach / tune / dev / topics / holdout / versions / train / candidates です"
+                        "実験の種類は learn / shift / control / improve / drift / reach / tune / dev / topics / holdout / versions / train / candidates / talk / talk-clues です"
                             .into(),
                     );
                 }

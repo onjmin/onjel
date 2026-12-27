@@ -49,7 +49,7 @@ $ onjel teach 倍の最大
 | `onjel build [--improve]` | 経験から次の版を作り、監査待ちで止まる |
 | `onjel show` | 監査票を見る |
 | `onjel approve 理由` / `reject 理由` | 承認して公開する / 却下する |
-| `onjel experiment 種類` | 下の実験を再現する（16スレッドのPCで各1分以内）。実際の質問での実験（`reach` / `tune` / `dev` / `topics` / `holdout` / `versions`）は [research/11](research/11_実際の質問での実験の設計.md)、学ぶ問題を指定する `train` と候補を書き出す `candidates` は [research/20](research/20_M2の測り方.md) |
+| `onjel experiment 種類` | 下の実験を再現する（16スレッドのPCで各1分以内）。実際の質問での実験（`reach` / `tune` / `dev` / `topics` / `holdout` / `versions`）は [research/11](research/11_実際の質問での実験の設計.md)、学ぶ問題を指定する `train` と候補を書き出す `candidates` は [research/20](research/20_M2の測り方.md)、雑談の返事を選ぶ `talk` と手がかりを書き出す `talk-clues` は [research/21](research/21_雑談を計画に入れる.md) |
 
 教わった内容と版は `state/` に入ります（Git の管理外）。
 
