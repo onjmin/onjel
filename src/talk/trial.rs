@@ -151,7 +151,7 @@ pub fn teach(learned: &Path, questions: &Path, set: &str, dump: Option<&str>) ->
     let draws = rows.iter().filter_map(|r| r.draw).max().map_or(0, |d| d + 1);
     let shots = [1usize, 2, 5, 10];
     // 直しの数と、例の取り方ごとに、問題への答え
-    let answer = |(k, draw): (usize, usize)| -> [Vec<usize>; 2] {
+    let answer = |(k, draw): (usize, usize)| -> [Vec<Vec<f32>>; 2] {
         let own = |c: usize| -> Vec<usize> {
             let fits = |i: &usize| rows[*i].draw == Some(draw) && rows[*i].kind == c;
             (0..rows.len()).filter(fits).take(k).collect()
@@ -166,16 +166,17 @@ pub fn teach(learned: &Path, questions: &Path, set: &str, dump: Option<&str>) ->
             unit((0..wide).map(|d| all.iter().map(|v| v[d]).sum::<f32>()).collect())
         };
         let places: Vec<Vec<f32>> = lessons.iter().map(near).collect();
-        let best = |scores: Vec<f32>| (0..kinds).max_by(|a, b| scores[*a].total_cmp(&scores[*b])).unwrap();
-        let marks = asks.iter().map(|i| best(rules.iter().map(|r| r.score(&scenes[*i])).collect())).collect();
+        let marks = asks.iter().map(|i| rules.iter().map(|r| r.score(&scenes[*i])).collect()).collect();
         let close = asks.iter().map(|i| {
             let p = place(&scenes[*i]);
-            best(places.iter().map(|q| p.iter().zip(q).map(|(a, b)| a * b).sum()).collect())
+            places.iter().map(|q| p.iter().zip(q).map(|(a, b)| a * b).sum()).collect()
         });
         [marks, close.collect()]
     };
     let work: Vec<(usize, usize)> = shots.iter().flat_map(|k| (0..draws).map(move |d| (*k, d))).collect();
-    let picks: Vec<[Vec<usize>; 2]> = work.par_iter().map(|w| answer(*w)).collect();
+    let points: Vec<[Vec<Vec<f32>>; 2]> = work.par_iter().map(|w| answer(*w)).collect();
+    let best = |s: &Vec<f32>| (0..kinds).max_by(|a, b| s[*a].total_cmp(&s[*b])).unwrap();
+    let picks: Vec<[Vec<usize>; 2]> = points.iter().map(|p| [0, 1].map(|m| p[m].iter().map(best).collect())).collect();
     let truth: Vec<usize> = asks.iter().map(|i| rows[*i].kind).collect();
     let even = |p: &[usize]| {
         let right = |c: usize| {
@@ -205,7 +206,16 @@ pub fn teach(learned: &Path, questions: &Path, set: &str, dump: Option<&str>) ->
                     |k: &usize| work.iter().zip(&picks).filter(|x| x.0.0 == *k).map(|x| x.1[m][j]).collect::<Vec<_>>();
                 shots.iter().map(|k| (k.to_string(), json!(own(k)))).collect()
             };
-            json!({ "talk": rows[asks[j]].talk, "kind": truth[j], "marks": of(0), "near": of(1) }).to_string() + "\n"
+            // 5例のときの、返し方ごとの点。ほかの系の点と足し合わせて試すのに使う
+            let five: Vec<Vec<f32>> = work
+                .iter()
+                .zip(&points)
+                .filter(|x| x.0.0 == 5)
+                .map(|x| x.1[0][j].iter().map(|v| (v * 1000.0).round() / 1000.0).collect())
+                .collect();
+            json!({ "talk": rows[asks[j]].talk, "kind": truth[j], "marks": of(0), "near": of(1), "points": five })
+                .to_string()
+                + "\n"
         };
         std::fs::write(dump, (0..asks.len()).map(line).collect::<String>()).map_err(|e| format!("{dump}: {e}"))?;
     }
