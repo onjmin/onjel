@@ -5,6 +5,7 @@ use onjel::lang::{Prim, Val, parse_prog, parse_vals, run, show};
 use onjel::rng::Rng;
 use onjel::search::{Example, search};
 use onjel::store::{Store, ticket};
+use onjel::talk::chat::{Chat, Taught};
 use onjel::{table, talk};
 use std::io::{BufRead, Write};
 use std::path::Path;
@@ -26,7 +27,7 @@ onjel — 例で意図を伝えると手順を見つけ、使うほど語彙が�
   onjel study                対話の記録（--learn 一覧）から、雑談のしかたを学ぶ
   onjel talk                 雑談する（先に study が要る）
 
-  onjel experiment 種類      learn / shift / control / improve / drift / reach / tune / dev / topics / holdout / versions / train / candidates / talk / talk-clues
+  onjel experiment 種類      learn / shift / control / improve / drift / reach / tune / dev / topics / holdout / versions / train / candidates / talk-teach / talk-say
 
 値は [1,2,3] か 5 か \"abc\"（文字コードのリスト）。
   --dir フォルダ   状態の置き場所（既定は state）
@@ -73,28 +74,22 @@ fn start() -> Result<(), String> {
     let dump = option(&mut args, "--dump")?;
     let set = option(&mut args, "--set")?.unwrap_or_default();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let voice = Path::new(&dir).join("talk.bin");
-    if let ["study"] | ["talk"] | ["experiment", "say"] = args.as_slice() {
-        let need = |x: Option<String>, name: &str| x.ok_or(format!("{name} でファイルを指定してください"));
-        return match args[0] {
-            "study" => talk::trial::study(Path::new(&need(learned, "--learn")?), &set, &voice),
-            "talk" => small_talk(&voice),
-            _ => talk::trial::say(
-                &voice,
-                Path::new(&need(questions, "--questions")?),
-                &set,
-                learned.as_deref().map(Path::new),
-            ),
-        };
-    }
-    if let ["experiment", kind @ ("talk" | "talk-clues")] = args.as_slice() {
-        let need = |x: Option<String>, name: &str| x.ok_or(format!("{name} でファイルを指定してください"));
-        let (learned, questions) = (need(learned, "--learn")?, need(questions, "--questions")?);
-        let (learned, questions) = (Path::new(&learned), Path::new(&questions));
-        return match *kind {
-            "talk" => talk::trial::run(learned, questions, &set, dump.as_deref()),
-            _ => talk::trial::clues(learned, questions, &set, &need(dump, "--dump")?),
-        };
+    let (voice, corrections) = (Path::new(&dir).join("talk.bin"), Path::new(&dir).join("talk_lessons.jsonl"));
+    let need = |x: &Option<String>, name: &str| x.clone().ok_or(format!("{name} でファイルを指定してください"));
+    match args.as_slice() {
+        ["study"] => return talk::trial::study(Path::new(&need(&learned, "--learn")?), &set, &voice),
+        ["talk"] => return small_talk(&voice, &corrections),
+        ["experiment", "talk-say"] => {
+            return talk::trial::say(&voice, Path::new(&need(&questions, "--questions")?), &set);
+        }
+        ["experiment", "talk-weigh"] => {
+            return talk::trial::weigh(&voice, Path::new(&need(&questions, "--questions")?));
+        }
+        ["experiment", "talk-teach"] => {
+            let (learned, questions) = (need(&learned, "--learn")?, need(&questions, "--questions")?);
+            return talk::trial::teach(Path::new(&learned), Path::new(&questions), &set, dump.as_deref());
+        }
+        _ => {}
     }
     let setup = table::trial::configure(&set)?;
     let store = || Store::open(&dir);
@@ -172,7 +167,7 @@ fn start() -> Result<(), String> {
                 }
                 _ => {
                     return Err(
-                        "実験の種類は learn / shift / control / improve / drift / reach / tune / dev / topics / holdout / versions / train / candidates / talk / talk-clues です"
+                        "実験の種類は learn / shift / control / improve / drift / reach / tune / dev / topics / holdout / versions / train / candidates / talk-teach / talk-say です"
                             .into(),
                     );
                 }
@@ -201,20 +196,63 @@ fn pretty(v: &Val, text: bool) -> String {
     }
 }
 
+/// 端末から1行読む。終わりなら、なし
+fn ask() -> Result<Option<String>, String> {
+    print!("> ");
+    std::io::stdout().flush().map_err(|e| e.to_string())?;
+    let mut line = String::new();
+    let read = std::io::stdin().lock().read_line(&mut line).map_err(|e| e.to_string())?;
+    Ok((read > 0).then(|| line.trim().to_string()))
+}
+
 /// 端末で雑談する。空の行で終わる
-fn small_talk(voice: &Path) -> Result<(), String> {
+fn small_talk(voice: &Path, corrections: &Path) -> Result<(), String> {
     let voice =
         talk::trial::load(voice).map_err(|e| format!("{e}\n先に onjel study で、対話の記録から学ばせてください"))?;
-    let (mut chat, config) = (talk::chat::Chat::default(), talk::speak::Config::default());
-    println!("onjel: {}", talk::speak::HELLO[1]);
+    let mut taught = Taught::new(&voice, talk::chat::lessons(corrections)?);
+    let mut chat = Chat::default();
+    println!(
+        "返事がおかしいときは「/直す 言ってほしかったこと」、そう返したわけは「/なぜ」、教えたことは「/一覧」、\n取り消すには「/消す 番号」。空の行で終わります。\n"
+    );
+    println!("onjel: {}", talk::chat::HELLO);
     loop {
-        print!("> ");
-        std::io::stdout().flush().map_err(|e| e.to_string())?;
-        let mut line = String::new();
-        if std::io::stdin().lock().read_line(&mut line).map_err(|e| e.to_string())? == 0 || line.trim().is_empty() {
-            return Ok(());
+        let Some(line) = ask()?.filter(|l| !l.is_empty()) else { return Ok(()) };
+        let (command, rest) = line.split_once(char::is_whitespace).unwrap_or((&line, ""));
+        match (command, rest.trim()) {
+            ("/なぜ", _) => println!("{}", chat.why(&voice, &taught)),
+            ("/一覧", _) => println!("{}", taught.list(&voice)),
+            ("/消す", n) => match n.parse::<usize>().ok().filter(|n| (1..=taught.lessons.len()).contains(n)) {
+                Some(n) => {
+                    let mut lessons = taught.lessons.clone();
+                    let gone = lessons.remove(n - 1);
+                    talk::chat::keep(corrections, &lessons)?;
+                    taught = Taught::new(&voice, lessons);
+                    println!("「{}」を取り消しました。", gone.say);
+                }
+                None => println!("「/消す 1」のように、/一覧 に出る番号を書いてください。"),
+            },
+            ("/直す", "") => {
+                println!("「/直す それは大変ですね。」のように、言ってほしかったことを続けて書いてください。")
+            }
+            ("/直す", say) => {
+                let Some(lesson) = chat.lesson(say) else {
+                    println!("先に、何か話しかけてください。");
+                    continue;
+                };
+                let (new, change) = taught.change(&voice, lesson, 4);
+                println!("{}\nこれで覚えますか？（y で覚える。ほかはやめる）", change.shown(&voice, &new));
+                if ask()?.is_some_and(|a| matches!(a.as_str(), "y" | "Y" | "ｙ" | "はい")) {
+                    talk::chat::keep(corrections, &new.lessons)?;
+                    taught = new;
+                    chat.mend(say);
+                    println!("覚えました。\nonjel: {say}");
+                } else {
+                    println!("やめました。");
+                }
+            }
+            (c, _) if c.starts_with('/') => println!("使えるのは /直す、/なぜ、/一覧、/消す です。"),
+            _ => println!("onjel: {}", chat.answer(&voice, &taught, &line).text),
         }
-        println!("onjel: {}", chat.answer(&voice, &config, line.trim()));
     }
 }
 
