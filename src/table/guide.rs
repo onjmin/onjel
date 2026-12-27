@@ -636,6 +636,19 @@ impl<'a> Guide<'a> {
 /// 探索の待ち行列。(費用, 節, 段, 素子か部品, 選択, 順位)。段は 0:止まる 1:素子を選ぶ 2:穴を埋める
 type Queue = BinaryHeap<Reverse<(u32, u32, u8, u16, u32, u16, u32)>>;
 
+/// 答えになった節。(仕事量, 止まる費用まで含めた費用, 節)
+type Ends = Vec<(u64, u32, u32)>;
+
+/// 答えの候補
+pub struct Candidate {
+    /// 表に書かれているままの文字
+    pub shown: Vec<String>,
+    /// 見つかった候補の確からしさの合計に占める割合
+    pub share: f64,
+    /// この答えになる手順のうち、最もありそうなもの
+    pub program: Vec<Act>,
+}
+
 impl Trace {
     /// 答えごとに、同じ答えになる節の確からしさを足し、最も高いものを返す。
     pub fn best(&self, table: &Table) -> Option<Vec<Value>> {
@@ -644,13 +657,33 @@ impl Trace {
 
     /// [`Trace::best`] の、表に書かれているままの文字
     pub fn shown(&self, table: &Table) -> Option<Vec<String>> {
-        let mut sums: HashMap<Vec<String>, (f64, u32)> = HashMap::new();
+        self.sums(table).into_iter().max_by(|a, b| a.1.0.total_cmp(&b.1.0).then_with(|| b.0.cmp(&a.0))).map(|b| b.0)
+    }
+
+    /// 答えごとの、確からしさの合計と、その答えになる節
+    fn sums(&self, table: &Table) -> HashMap<Vec<String>, (f64, Ends)> {
+        let mut sums: HashMap<Vec<String>, (f64, Ends)> = HashMap::new();
         for (cost, id) in &self.stops {
             let Some(shown) = self.nodes[*id as usize].state.shown(table) else { continue };
-            let e = sums.entry(shown).or_insert((0.0, *cost));
+            let e = sums.entry(shown).or_default();
             e.0 += (-(*cost as f64) / 256.0).exp2();
+            e.1.push((self.work, *cost, *id));
         }
-        sums.into_iter().max_by(|a, b| a.1.0.total_cmp(&b.1.0).then_with(|| b.0.cmp(&a.0))).map(|best| best.0)
+        sums
+    }
+
+    /// 見つかった答えの候補を、選ばれやすい順に並べる。先頭が [`Trace::shown`]。
+    pub fn candidates(&self, table: &Table) -> Vec<Candidate> {
+        let mut all: Vec<_> = self.sums(table).into_iter().collect();
+        all.sort_by(|a, b| b.1.0.total_cmp(&a.1.0).then_with(|| a.0.cmp(&b.0)));
+        let total: f64 = all.iter().map(|a| a.1.0).sum();
+        all.into_iter()
+            .map(|(shown, (sum, ends))| Candidate {
+                shown,
+                share: sum / total,
+                program: self.paths(ends, 1).pop().map(|p| p.1).unwrap_or_default(),
+            })
+            .collect()
     }
 
     /// 答えとして選んだものを出す、最もありそうな手順
@@ -666,7 +699,7 @@ impl Trace {
         self.paths(self.hits.clone(), limit)
     }
 
-    fn paths(&self, ends: Vec<(u64, u32, u32)>, limit: usize) -> Vec<(u32, Vec<Act>)> {
+    fn paths(&self, ends: Ends, limit: usize) -> Vec<(u32, Vec<Act>)> {
         let mut paths: Vec<(u32, u32, Vec<Act>)> = Vec::new();
         let mut queue = BinaryHeap::new();
         let mut out: Vec<(u32, Vec<Act>)> = Vec::new();

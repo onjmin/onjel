@@ -383,6 +383,22 @@ pub fn run_fully(prog: &[Act], table: &Table, links: &Links) -> Option<State> {
     })
 }
 
+/// 手順が使う列。使う順に、重ねずに挙げる。
+pub fn columns(prog: &[Act], links: &Links) -> Vec<usize> {
+    let mut out = Vec::new();
+    for a in prog {
+        let column = match a.op.hole() {
+            Hole::Column => a.hole as usize,
+            Hole::Value => links.values[a.hole as usize].1.column,
+            Hole::None | Hole::Literal => continue,
+        };
+        if !out.contains(&column) {
+            out.push(column);
+        }
+    }
+    out
+}
+
 pub fn show(prog: &[Act], table: &Table, links: &Links) -> String {
     let one = |a: &Act| {
         let i = a.hole as usize;

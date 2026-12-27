@@ -1,10 +1,13 @@
 //! 小さな言語モデルと比べるための評価の版（M1）で、段2の設定のまま測る。版の作り方は `wtq_versions.py`。
 
-use super::learn::{Config, Task, answer, learn};
-use super::score::{Value, values};
+use super::guide::{Guide, Limit, Scene};
+use super::lang::{Val, columns, run as replay, show};
+use super::learn::{Answered, Config, Task, Version, answer, learn};
+use super::score::{Value, correct, values};
 use super::trial::{Data, hits, ids, percent, rate};
 use super::{Question, Table};
 use crate::rng::Rng;
+use rayon::prelude::*;
 use serde_json::{Value as Json, json};
 use std::path::Path;
 use std::time::Instant;
@@ -27,6 +30,51 @@ fn read(path: &Path) -> Result<Vec<(Question, Table)>, String> {
             Ok((question, Table::parse(&table).ok_or(format!("{at}: 表が空です"))?))
         })
         .collect()
+}
+
+/// 書き出す次点の数
+const OTHERS: usize = 4;
+
+/// 1問の答えと、選んだ手順、次点の候補。書き出した手順を実行し直して、同じ答えになることも確かめる。
+///
+/// - `program`：その答えになる手順のうち、最もありそうなもの。答えは、同じ答えになる手順の確からしさを足して選ぶ。
+/// - `columns`・`answer_column`：使った列と、答えを取り出した列。[元の表で左から何番目（0から）, 名前]。
+///   名前の「の2つ目」は、「3-1」のような列の2つ目の数。数えた結果などでは、答えを取り出した列は無し。
+/// - `share`：見つかった候補の確からしさの合計に占める割合。
+/// - `rank`：正解が候補の何番目にあったか（1から）。見つけた範囲に無ければ無し。採点と同じく、答えた後に正解と比べる。
+fn detail(version: &Version, t: &Task, a: &Answered, config: &Config) -> Result<String, String> {
+    let scene = Scene::new(&t.question.text, &[], t.table, &version.rarity);
+    let limit = Limit { budget: config.budget, margin: config.margins.1 };
+    let found = Guide::new(&version.model, &scene).search(limit, false).candidates(t.table);
+    if found.first().map(|c| &c.shown).into_iter().flatten().ne(&a.shown) {
+        return Err(format!("{}: 選んだ手順の答えが、測ったときの答えと違います", t.question.id));
+    }
+    let right = |shown: &[String]| correct(&t.question.answer, &values(shown.iter().map(|s| Value::text(s))));
+    let name = |c: usize| json!([t.table.columns[c].source, t.table.columns[c].name.replace('\n', " ")]);
+    let mut lines = Vec::new();
+    for c in found.iter().take(1 + OTHERS) {
+        let state = replay(&c.program, t.table, &scene.links).filter(|s| s.shown(t.table).as_ref() == Some(&c.shown));
+        let state = state.ok_or(format!("{}: 手順を実行し直すと、答えが違います", t.question.id))?;
+        let from = match state.result() {
+            Some(Val::Cells { column, .. }) => name(*column as usize),
+            _ => Json::Null,
+        };
+        lines.push(json!({
+            "pred": c.shown,
+            "correct": right(&c.shown),
+            "program": show(&c.program, t.table, &scene.links),
+            "columns": columns(&c.program, &scene.links).into_iter().map(name).collect::<Vec<_>>(),
+            "answer_column": from,
+            "share": (c.share * 1e4).round() / 1e4,
+        }));
+    }
+    let mut line = if lines.is_empty() { json!({}) } else { lines.remove(0) };
+    line["id"] = t.question.id.as_str().into();
+    line["pred"] = json!(a.shown);
+    line["correct"] = a.correct.into();
+    line["others"] = lines.into();
+    line["rank"] = found.iter().position(|c| right(&c.shown)).map(|i| i + 1).into();
+    Ok(line.to_string())
 }
 
 /// 学習は `experiment dev` と同じ。答えるときの時間は、1つのスレッドだけで測る。
@@ -55,11 +103,8 @@ pub fn run(data: &Path, versions: &Path, config: &Config, dump: &str) -> Result<
             start.elapsed().as_secs_f64() * each,
             reading * each,
         );
-        let lines: Vec<String> = tasks
-            .iter()
-            .zip(&answers)
-            .map(|(t, a)| json!({ "id": t.question.id, "pred": a.shown, "correct": a.correct }).to_string())
-            .collect();
+        let lines: Vec<String> =
+            tasks.par_iter().zip(&answers).map(|(t, a)| detail(&version, t, a, config)).collect::<Result<_, _>>()?;
         let path = format!("{dump}-{name}.jsonl");
         std::fs::write(&path, lines.join("\n") + "\n").map_err(|e| format!("{path}: {e}"))?;
     }
