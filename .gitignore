@@ -22,6 +22,9 @@ rustc-ice-*.txt
 # 実験用の質問集（配布元から取得する）
 /data
 
+# 画面で使う onjel の本体（src/ から組み立てる）
+/web/onjel.wasm
+
 # RustRover
 #  JetBrains specific template is maintained in a separate JetBrains.gitignore that can
 #  be found at https://github.com/github/gitignore/blob/main/Global/JetBrains.gitignore

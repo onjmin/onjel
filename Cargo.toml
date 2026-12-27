@@ -6,11 +6,14 @@ license = "AGPL-3.0-only"
 description = "例で意図を受け取り、使うほど語彙が育つ、自分を記述する系"
 
 [dependencies]
-mimalloc = "3.7.3"
 rayon = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 unicode-normalization = "0.1"
+
+# ブラウザー用（wasm）のビルドでは使えない
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+mimalloc = "3.7.3"
 
 # 探索の速さが学習量を決めるので、普段のビルドでも最適化する
 [profile.dev]

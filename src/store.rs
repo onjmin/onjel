@@ -113,27 +113,8 @@ impl Store {
         if self.draft()?.is_some() {
             return Err("監査待ちの版があります。approve か reject をするまで、次の版は作れません".into());
         }
-        let (live, lessons) = (self.live()?, self.lessons()?);
-        if lessons.is_empty() {
-            return Err("まだ経験がありません。先に teach で教えてください".into());
-        }
-        let enough = lessons.len() >= ENOUGH;
-        if improve && !enough {
-            return Err(format!("学び方の改善には、教わった課題が{ENOUGH}件以上必要です（いま{}件）", lessons.len()));
-        }
-        let (mind, measured) = if improve {
-            let p = propose(&live, &lessons, budget, live.version as u64 + 1);
-            (p.mind, Some((p.before, p.after)))
-        } else {
-            let m = enough.then(|| replay(&live, &lessons, budget).0);
-            (live.clone(), m.map(|m| (m, m)))
-        };
-        let progs: Vec<_> = lessons.iter().map(|l| parse_prog(&l.program)).collect::<Res<_>>()?;
-        let mut mind = mind.learn(&progs);
-        mind.version = live.version + 1;
-        mind.adopt_names(&lessons);
-        mind.compile()?;
-        let draft = Draft { mind, measured };
+        let live = self.live()?;
+        let draft = draft(&live, &self.lessons()?, improve, budget)?;
         if live.audit.stops_at(draft.mind.version) {
             write(&self.at("draft.json"), &draft)?;
             return Ok(Some(draft));
@@ -167,6 +148,30 @@ impl Store {
         fs::remove_file(self.at("draft.json")).map_err(|e| format!("draft.json を消せません: {e}"))?;
         Ok(if approve { draft.mind.version } else { live.version })
     }
+}
+
+/// 経験から次の版の案を作る。保存も公開もしない。
+pub fn draft(live: &Mind, lessons: &[Lesson], improve: bool, budget: u64) -> Res<Draft> {
+    if lessons.is_empty() {
+        return Err("まだ経験がありません。先に teach で教えてください".into());
+    }
+    let enough = lessons.len() >= ENOUGH;
+    if improve && !enough {
+        return Err(format!("学び方の改善には、教わった課題が{ENOUGH}件以上必要です（いま{}件）", lessons.len()));
+    }
+    let (mind, measured) = if improve {
+        let p = propose(live, lessons, budget, live.version as u64 + 1);
+        (p.mind, Some((p.before, p.after)))
+    } else {
+        let m = enough.then(|| replay(live, lessons, budget).0);
+        (live.clone(), m.map(|m| (m, m)))
+    };
+    let progs: Vec<_> = lessons.iter().map(|l| parse_prog(&l.program)).collect::<Res<_>>()?;
+    let mut mind = mind.learn(&progs);
+    mind.version = live.version + 1;
+    mind.adopt_names(lessons);
+    mind.compile()?;
+    Ok(Draft { mind, measured })
 }
 
 /// 監査票。いま有効な版が定めた項目だけを載せる。
