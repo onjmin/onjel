@@ -52,9 +52,16 @@
 | S45 | [Open Domain Question Answering over Tables via Dense Retrieval](https://arxiv.org/abs/2103.12011)（NQ-Tables） | 11.8 |
 | S46 | [GSM-Symbolic](https://arxiv.org/abs/2410.05229)（Mirzadeh ら） | 19.1、19.2 |
 | S47 | [AntiLeakBench](https://arxiv.org/abs/2412.13670) | 19.1、19.2 |
+| S48 | [The Design and Implementation of XiaoIce, an Empathetic Social Chatbot](https://arxiv.org/abs/1812.08989) | 21.2 |
+| S49 | [Towards a Human-like Open-Domain Chatbot](https://arxiv.org/abs/2001.09977)（Meena、SSA） | 21.2、21.3、21.8 |
+| S50 | [A Repository of Conversational Datasets](https://arxiv.org/abs/1904.06472)（Henderson ら） | 21.3 |
+| S51 | [RealPersonaChat](https://github.com/nu-dialogue/real-persona-chat) | 21.4 |
+| S52 | [「りんな」の仕組みの報道](https://www.itmedia.co.jp/news/articles/1605/27/news110.html)（ITmedia、2016年） | 21.2 |
 
 S13 は論文本文を読めておらず、配布元の説明と、質問の見本15問で判断しました。S15 の数値は論文の要旨で確認しました。S12 と S14 も、本文は一部しか読めていません。
 
 S10 は二次的な報道で、Anthropic 自身の発表は確認していません。
 
 S32〜S45 の確かめ方は [17.6](17_他のモデルの検討_Claude_Opus5.6_B.md) に書きました。
+
+S48〜S50 は、arXiv の論文の HTML 版（ar5iv）で、使った数値の表か本文を読みました。S51 は配布元の説明だけを読み、データは取得していません。S52 は報道です。
