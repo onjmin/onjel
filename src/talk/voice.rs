@@ -2,11 +2,11 @@
 
 use super::Talk;
 use super::decide::Scene;
-use super::form::{Form, Usual, group};
+use super::form::{Form, Usual, group, unit};
 use super::lines::{Line, fill, gather};
 use super::net::{self, Net, dot};
 use super::record::{Record, seats};
-use super::text::{Words, bare, sentences};
+use super::text::{Words, asks, bare, sentences};
 use super::weigh::{LOOKS, Weigh};
 use crate::rng::Rng;
 use rayon::prelude::*;
@@ -66,6 +66,8 @@ pub struct Voice {
     pub seen: Vec<Scene>,
     leans: Vec<Vec<f32>>,
     usual: Vec<Usual>,
+    /// 持ち合わせの文が、質問への返事だった割合
+    answers: f32,
 }
 
 impl Voice {
@@ -129,7 +131,9 @@ impl Voice {
             Scene { marks: form.strong(&calls), calls, asked }
         };
         let seen = asked.into_par_iter().map(scene).collect();
-        Voice { net, words, lines, own, names, views, weigh, form, seen, leans, usual }
+        let sum = |of: fn(&Line) -> usize| lines.iter().map(of).sum::<usize>() as f32;
+        let answers = (sum(|l| l.answers) / sum(|l| l.uses).max(1.0)).clamp(0.01, 0.99);
+        Voice { net, words, lines, own, names, views, weigh, form, seen, leans, usual, answers }
     }
 
     /// 場面を読む。`before` はこれまでの発言（最後が相手の発言）、`own` はこの返事でもう言った文
@@ -145,22 +149,27 @@ impl Voice {
         (0..all[0].len()).map(|i| all.iter().map(|v| v[i]).sum::<f32>() / all.len() as f32).collect()
     }
 
-    /// どの返し方に近い文か。記録の場面での呼ばれ方が、いちばん似ている印
-    pub fn act(&self, lean: &[f32]) -> usize {
-        let some = &self.seen[..self.seen.len().min(800)];
-        let scores: Vec<f32> = some.iter().map(|s| dot(&s.asked, lean)).collect();
+    /// 記録の場面での呼ばれ方。長さを1に揃える
+    pub fn profile(&self, lean: &[f32]) -> Vec<f32> {
+        let scores: Vec<f32> = self.seen.iter().take(800).map(|s| dot(&s.asked, lean)).collect();
         let usual = Usual::of(&scores);
-        let fit = |k: usize| some.iter().zip(&scores).map(|(s, x)| s.calls[k] * usual.call(*x)).sum::<f32>();
-        let fits: Vec<f32> = (0..self.names.len()).map(fit).collect();
-        (0..fits.len()).fold(0, |a, b| if fits[b] > fits[a] { b } else { a })
+        unit(scores.into_iter().map(|x| usual.call(x)).collect())
     }
 
-    /// 持ち合わせの文を、その場面で言うとしたら、どう見えるか。`first` は返事の1文目か
+    /// どの返し方に近い文か。呼ばれ方がいちばん似ている印と、その似かた（1が同じ）
+    pub fn act(&self, profile: &[f32]) -> (usize, f32) {
+        let mark = |k: usize| unit(self.seen.iter().take(800).map(|s| s.calls[k]).collect());
+        let fits = (0..self.names.len()).map(|k| (k, dot(profile, &mark(k))));
+        fits.fold((0, f32::MIN), |a, b| if b.1 > a.1 { b } else { a })
+    }
+
+    /// 持ち合わせの文を、その場面で言うとしたら、どう見えるか。`first` は返事の1文目か、`asked` は質問への返事か
     pub fn look(
         &self,
         scene: &Scene,
         words: &[(String, f32)],
         first: bool,
+        asked: bool,
         i: usize,
     ) -> Option<(String, [f32; LOOKS])> {
         let l = &self.lines[i];
@@ -170,6 +179,10 @@ impl Voice {
             false => dot(&scene.asked, &self.leans[i]),
         };
         let own = if first { l.firsts } else { l.uses - l.firsts };
+        let (fits, usual) = match asked {
+            true => (l.answers as f32, self.answers),
+            false => ((l.uses - l.answers) as f32, 1.0 - self.answers),
+        };
         let looks = [
             scene.calls[self.own[i]],
             self.usual[i].call(score),
@@ -178,6 +191,7 @@ impl Voice {
             f32::from(l.open()),
             self.form.marks[self.own[i]].used.ln(),
             (l.people as f32).ln(),
+            ((fits + usual) / (l.uses as f32 + 1.0) / usual).ln(),
         ];
         Some((text, looks))
     }
@@ -193,7 +207,7 @@ impl Voice {
             if acts.contains(&self.own[i]) || (echoed && self.lines[i].open()) {
                 return None;
             }
-            let (text, looks) = self.look(scene, &words, own.is_empty(), i)?;
+            let (text, looks) = self.look(scene, &words, own.is_empty(), asks(said), i)?;
             let score = looks.iter().zip(weight).map(|(x, w)| x * w).sum();
             let called = looks[0] * weight[0] + looks[1] * weight[1];
             (!told.contains(&bare(&text))).then_some(Idea { text, score, called, line: i })

@@ -2,7 +2,7 @@
 //! 丸写しにはならない。相手の言葉をそのまま使った文は、そこを穴にして覚える（「猫いいですね」→「◯いいですね」）。
 
 use super::record::Record;
-use super::text::{HOLES, Words, bare, dig, hole};
+use super::text::{HOLES, Words, asks, bare, dig, hole};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -18,6 +18,8 @@ pub struct Line {
     /// そのうち、返事の最初の文だった回数と、最後の文だった回数
     pub firsts: usize,
     pub ends: usize,
+    /// そのうち、相手の質問への返事だった回数
+    pub answers: usize,
 }
 
 /// 記録から、何人もが使った文を集める
@@ -28,6 +30,7 @@ pub fn gather(record: &Record, words: &Words) -> Vec<Line> {
         forms: BTreeMap<String, usize>,
         firsts: usize,
         ends: usize,
+        answers: usize,
     }
     let found = |i: usize| -> Vec<(String, bool, bool)> {
         let own = &record.said[i];
@@ -45,12 +48,14 @@ pub fn gather(record: &Record, words: &Words) -> Vec<Line> {
     let all: Vec<Vec<(String, bool, bool)>> = open.par_iter().map(|i| found(*i)).collect();
     let mut used: HashMap<String, Used> = HashMap::new();
     for (i, own) in open.iter().zip(all) {
+        let asked = asks(&record.texts[record.said[i - 1].end - 1]);
         for (text, first, last) in own {
             let u = used.entry(bare(&text)).or_default();
             u.who.insert(record.who[*i]);
             *u.forms.entry(text).or_default() += 1;
             u.firsts += usize::from(first);
             u.ends += usize::from(last);
+            u.answers += usize::from(asked);
         }
     }
     let line = |(own, u): (String, Used)| {
@@ -59,7 +64,7 @@ pub fn gather(record: &Record, words: &Words) -> Vec<Line> {
         let (text, _) = u.forms.into_iter().max_by_key(|x| x.1)?;
         // 返事の初めに一度も来ないものは、「って。」のような、前の文の切れ端
         let fits = u.who.len() >= PEOPLE && rest >= 2 && u.firsts > 0;
-        fits.then_some(Line { text, people: u.who.len(), uses, firsts: u.firsts, ends: u.ends })
+        fits.then_some(Line { text, people: u.who.len(), uses, firsts: u.firsts, ends: u.ends, answers: u.answers })
     };
     let mut out: Vec<Line> = used.into_iter().filter_map(line).collect();
     out.sort_by(|a, b| b.uses.cmp(&a.uses).then(a.text.cmp(&b.text)));

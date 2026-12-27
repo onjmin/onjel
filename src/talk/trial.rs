@@ -1,7 +1,7 @@
 //! 雑談の実験。学ぶ対話は research/prototypes/talk_split.py が、直しの試験は talk_teach.py が作る。
 
 use super::Talk;
-use super::chat::{Taught, reply};
+use super::chat::{Taught, lessons, reply};
 use super::decide::{Rule, Scene};
 use super::lines::shown;
 use super::voice::{Config, Voice};
@@ -66,19 +66,23 @@ pub fn load(from: &Path) -> Result<Voice, String> {
     Voice::from_bytes(&std::fs::read(from).map_err(|e| fail(&e))?).map_err(|e| fail(&e))
 }
 
-/// 話しかけの一覧に、それぞれ初めて話す相手として返事をする
-pub fn say(from: &Path, questions: &Path, set: &str) -> Result<(), String> {
+/// 話しかけの一覧に、それぞれ初めて話す相手として返事をする。`corrections` に直しがあれば使う
+pub fn say(from: &Path, questions: &Path, set: &str, corrections: &Path) -> Result<(), String> {
     let mut voice = load(from)?;
     voice.weigh = configure(set)?.0.weigh;
     let text = std::fs::read_to_string(questions).map_err(|e| format!("{}: {e}", questions.display()))?;
     let none = HashSet::new();
+    let taught = Taught::new(&voice, lessons(corrections)?);
     for l in text.lines().filter(|l| !l.trim().is_empty()) {
         let before = [l.trim().to_string()];
-        let r = reply(&voice, &Taught::default(), &before, &none);
+        let r = reply(&voice, &taught, &before, &none);
         let scene = voice.read(&before, &[]);
         let marks: Vec<String> = scene.marks.iter().take(4).map(|k| shown(&voice.names[*k])).collect();
         let more: Vec<String> = voice.ideas(&scene, l, &[], &none).into_iter().take(5).map(|i| i.text).collect();
-        println!("{l}\n　→ {}\n　　印: {}　他の案: {}", r.text, marks.join(" / "), more.join(" / "));
+        let by = r.habit.map_or(String::new(), |h| {
+            format!("　〔「{}」に教わった〕", taught.lessons[taught.habits[h].lessons[0]].before.concat())
+        });
+        println!("{l}\n　→ {}{by}\n　　印: {}　他の案: {}", r.text, marks.join(" / "), more.join(" / "));
     }
     Ok(())
 }

@@ -3,7 +3,7 @@
 use super::decide::{Rule, Scene};
 use super::lines::{fill, shown};
 use super::net::dot;
-use super::text::{bare, dig, sentences};
+use super::text::{bare, dig, join, sentences};
 use super::voice::Voice;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -15,6 +15,10 @@ pub const HELLO: &str = "こんにちは。よろしくお願いします。";
 /// これより短い文（「そうですね」など）は、くり返してもよい
 const SHORT: usize = 6;
 
+/// 呼ばれ方がこれ以上似ている文は、同じことを言っているとみなす。「大変ですね」と「つらいですね」は0.90、
+/// 「頑張ってください」と「お大事にしてください」は0.82だった
+const ALIKE: f32 = 0.85;
+
 /// 人が直した例。`before` は直前までの発言、`say` は言うべきだったこと
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Lesson {
@@ -24,8 +28,9 @@ pub struct Lesson {
 
 /// 似た返し方を教わった例の集まりと、そこから作った規則
 pub struct Habit {
-    /// 返し方の番号（印の番号）と、もとになった例の番号
-    pub act: usize,
+    /// 記録にも似た返し方があれば、その印の番号
+    pub act: Option<usize>,
+    /// もとになった例の番号
     pub lessons: Vec<usize>,
     pub rule: Rule,
     /// 規則の点がこれ以上の場面で使う
@@ -52,24 +57,27 @@ impl Taught {
     pub fn new(voice: &Voice, lessons: Vec<Lesson>) -> Taught {
         let scenes: Vec<Scene> = lessons.par_iter().map(|l| voice.read(&l.before, &[])).collect();
         let leans: Vec<Vec<f32>> = lessons.par_iter().map(|l| voice.lean(&l.say)).collect();
-        // 教わった返事が、どの返し方に近いか。同じ返し方の例は、1つの規則にまとめる
-        let act = |lean: &Vec<f32>| voice.act(lean);
-        let acts: Vec<usize> = leans.par_iter().map(act).collect();
-        let mut habits: Vec<Habit> = vec![];
+        let profiles: Vec<Vec<f32>> = leans.par_iter().map(|v| voice.profile(v)).collect();
+        // 似た返事を教わった例は、1つの規則にまとめる
+        let mut groups: Vec<Vec<usize>> = vec![];
+        for i in 0..lessons.len() {
+            match groups.iter_mut().find(|g| dot(&profiles[g[0]], &profiles[i]) >= ALIKE) {
+                Some(g) => g.push(i),
+                None => groups.push(vec![i]),
+            }
+        }
         let starts: Vec<&Scene> =
             voice.views.iter().zip(&voice.seen).filter(|v| v.0.own.is_empty()).map(|v| v.1).collect();
-        for i in 0..lessons.len() {
-            if habits.iter().any(|h| h.act == acts[i]) {
-                continue;
-            }
-            let own: Vec<usize> = (0..lessons.len()).filter(|j| acts[*j] == acts[i]).collect();
+        let habit = |own: Vec<usize>| {
             let some: Vec<(&Scene, &Vec<f32>)> = own.iter().map(|j| (&scenes[*j], &leans[*j])).collect();
             let rule = Rule::new(&voice.form, &some, &voice.seen);
             let mut scores: Vec<f32> = starts.par_iter().map(|s| rule.score(s)).collect();
             scores.sort_by(|a, b| b.total_cmp(a));
             let least = scores[((scores.len() as f32 * voice.weigh.share) as usize).min(scores.len() - 1)];
-            habits.push(Habit { act: acts[i], lessons: own, rule, least });
-        }
+            let (act, near) = voice.act(&profiles[own[0]]);
+            Habit { act: (near >= ALIKE).then_some(act), lessons: own, rule, least }
+        };
+        let habits = groups.into_iter().map(habit).collect();
         Taught { lessons, habits }
     }
 
@@ -104,7 +112,8 @@ impl Taught {
             fill(&open, &words).map(|x| x.0).filter(|s| !told.contains(&bare(s)))
         });
         let best = ways.map(|s| (dot(&scene.asked, &voice.lean(&s)), s)).max_by(|a, b| a.0.total_cmp(&b.0));
-        let same = || voice.ideas(scene, said, &[], told).into_iter().find(|i| voice.own[i.line] == h.act);
+        // 似た返し方が記録になければ、ふだんの決め方に任せる
+        let same = || voice.ideas(scene, said, &[], told).into_iter().find(|i| Some(voice.own[i.line]) == h.act);
         best.map(|x| x.1).or_else(|| same().map(|i| i.text))
     }
 }
@@ -129,7 +138,7 @@ pub fn reply(voice: &Voice, taught: &Taught, before: &[String], told: &HashSet<S
         }
     }
     let ideas = voice.reply(before, told);
-    let text = ideas.iter().map(|i| i.text.as_str()).collect::<String>();
+    let text = join(ideas.iter().map(|i| i.text.as_str()));
     let acts = ideas.iter().map(|i| voice.own[i.line]).collect();
     Reply { text: if text.is_empty() { "…".into() } else { text }, habit: None, acts }
 }

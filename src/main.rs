@@ -25,9 +25,9 @@ onjel — 例で意図を伝えると手順を見つけ、使うほど語彙が�
   onjel approve 理由         承認して公開する
   onjel reject 理由          却下する（いまの版のまま）
   onjel study                対話の記録（--learn 一覧）から、雑談のしかたを学ぶ
-  onjel talk                 雑談する（先に study が要る）
+  onjel talk                 雑談する。返事を直して教えられる（先に study が要る）
 
-  onjel experiment 種類      learn / shift / control / improve / drift / reach / tune / dev / topics / holdout / versions / train / candidates / talk-teach / talk-say
+  onjel experiment 種類      learn / shift / control / improve / drift / reach / tune / dev / topics / holdout / versions / train / candidates / talk-teach / talk-say / talk-weigh
 
 値は [1,2,3] か 5 か \"abc\"（文字コードのリスト）。
   --dir フォルダ   状態の置き場所（既定は state）
@@ -36,9 +36,9 @@ onjel — 例で意図を伝えると手順を見つけ、使うほど語彙が�
   --topics ファイル 表を分野に分けたファイル（topics で使う）
   --split ファイル 取り置く質問の一覧（holdout で使う）
   --versions 場所  評価の版のフォルダ（versions で使う。作り方は wtq_versions.py）
-  --learn 一覧     学ぶ問題の JSONL（train で使う。作り方は m2_split.py）。talk では、学ぶ対話（talk_split.py）
+  --learn 一覧     学ぶ問題の JSONL（train で使う。作り方は m2_split.py）。study と talk-teach では、学ぶ対話（talk_split.py、talk_teach.py）
   --questions 一覧 測る問題の JSONL（train で使う）。candidates では、候補を書き出す問題（「,」で区切って並べられる）
-  --dump ファイル  reach・dev・topics・holdout の結果を書き出す
+  --dump ファイル  reach・dev・topics・holdout・talk-teach の結果を書き出す
   --set 名前=値,…  tune・dev・topics・holdout の学び方を変える（rounds、rate、tasks など）";
 
 fn main() {
@@ -80,7 +80,7 @@ fn start() -> Result<(), String> {
         ["study"] => return talk::trial::study(Path::new(&need(&learned, "--learn")?), &set, &voice),
         ["talk"] => return small_talk(&voice, &corrections),
         ["experiment", "talk-say"] => {
-            return talk::trial::say(&voice, Path::new(&need(&questions, "--questions")?), &set);
+            return talk::trial::say(&voice, Path::new(&need(&questions, "--questions")?), &set, &corrections);
         }
         ["experiment", "talk-weigh"] => {
             return talk::trial::weigh(&voice, Path::new(&need(&questions, "--questions")?));

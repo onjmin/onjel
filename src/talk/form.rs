@@ -49,7 +49,7 @@ pub struct Form {
     pub marks: Vec<Mark>,
 }
 
-fn unit(mut v: Vec<f32>) -> Vec<f32> {
+pub fn unit(mut v: Vec<f32>) -> Vec<f32> {
     let size = v.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-9);
     v.iter_mut().for_each(|x| *x /= size);
     v

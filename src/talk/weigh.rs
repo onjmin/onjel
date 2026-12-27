@@ -1,13 +1,13 @@
 //! 文を選ぶときの、点の重み。手では決めず、開発用の対話で人が実際に言った文が、いちばん選ばれやすくなる値を求める。
 
-use super::text::{bare, dig, sentences};
+use super::text::{asks, bare, dig, sentences};
 use super::voice::Voice;
 use rayon::prelude::*;
 use std::collections::HashMap;
 
 /// 文を選ぶときに見ること。返し方（印）の、その場面での呼ばれやすさ、文の呼ばれやすさ、返事の何文目に来やすいか、
-/// 相手の言葉のくり返されやすさ、穴があるか、返し方のふだんの使われやすさ、使った人の多さ
-pub const LOOKS: usize = 7;
+/// 相手の言葉のくり返されやすさ、穴があるか、返し方のふだんの使われやすさ、使った人の多さ、質問への返事に来やすいか
+pub const LOOKS: usize = 8;
 
 #[derive(Clone, Debug)]
 pub struct Weigh {
@@ -22,7 +22,7 @@ pub struct Weigh {
 impl Default for Weigh {
     fn default() -> Self {
         // `looks` は `onjel experiment talk-weigh` で求めた。`more` は、返事を読んで決めた
-        Weigh { looks: [1.18, 0.89, 0.49, 0.71, 0.36, 0.46, 0.42], more: 3.0, share: 0.01 }
+        Weigh { looks: [1.14, 0.86, 0.48, 0.71, 0.35, 0.45, 0.41, 0.44], more: 3.4, share: 0.01 }
     }
 }
 
@@ -95,8 +95,8 @@ fn climb<const N: usize>(all: &[Choice<N>]) -> Fit<N> {
     out
 }
 
-/// `asks` は、直前までの発言と、本物の返事。持ち合わせにある文を言った場面だけを使う
-pub fn fit(voice: &Voice, asks: &[(Vec<String>, String)]) -> Fit<LOOKS> {
+/// `some` は、直前までの発言と、本物の返事。持ち合わせにある文を言った場面だけを使う
+pub fn fit(voice: &Voice, some: &[(Vec<String>, String)]) -> Fit<LOOKS> {
     let known: HashMap<String, usize> = (0..voice.lines.len()).map(|i| (bare(&voice.lines[i].text), i)).collect();
     let said = |before: &[String]| before.last().cloned().unwrap_or_default();
     let find = |before: &[String], s: &String| {
@@ -109,7 +109,7 @@ pub fn fit(voice: &Voice, asks: &[(Vec<String>, String)]) -> Fit<LOOKS> {
         let choice = |k: usize| {
             let truth = find(before, &all[k])?;
             let scene = voice.read(before, &all[..k]);
-            let look = |i| voice.look(&scene, &words, k == 0, i).map(|x| (i, x.1.map(f64::from)));
+            let look = |i| voice.look(&scene, &words, k == 0, asks(&said(before)), i).map(|x| (i, x.1.map(f64::from)));
             let some: Vec<(usize, [f64; LOOKS])> = (0..voice.lines.len()).filter_map(look).collect();
             // 「そうなんですね」のような、どこでも使える文ばかりに合わせないように、珍しい文ほど重く数える
             let heavy = 1.0 / voice.lines[truth].people as f64;
@@ -117,6 +117,6 @@ pub fn fit(voice: &Voice, asks: &[(Vec<String>, String)]) -> Fit<LOOKS> {
         };
         (0..all.len().min(2)).filter_map(choice).collect::<Vec<Choice<LOOKS>>>()
     };
-    let lines: Vec<Choice<LOOKS>> = asks.par_iter().flat_map_iter(choices).collect();
+    let lines: Vec<Choice<LOOKS>> = some.par_iter().flat_map_iter(choices).collect();
     climb(&lines)
 }

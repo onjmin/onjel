@@ -79,6 +79,23 @@ pub fn sentences(text: &str) -> Vec<String> {
     out
 }
 
+/// 文をつなぐ。途中の文が記号で終わっていなければ、「。」を足す
+pub fn join<'a>(all: impl Iterator<Item = &'a str>) -> String {
+    let mut out = String::new();
+    for s in all {
+        if out.chars().last().is_some_and(char::is_alphanumeric) {
+            out.push('。');
+        }
+        out.push_str(s);
+    }
+    out
+}
+
+/// 質問の印で終わるか
+pub fn asks(text: &str) -> bool {
+    tidy(text).ends_with('？')
+}
+
 /// 記号を除いた中身。同じ文かどうかを比べるときに使う
 pub fn bare(text: &str) -> String {
     text.chars().filter(|c| c.is_alphanumeric() || HOLES.contains(c)).flat_map(char::to_lowercase).collect()
