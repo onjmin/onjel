@@ -686,6 +686,15 @@ impl Trace {
             .collect()
     }
 
+    /// 答えになった節を、安い順に `limit` 個まで。(止まるところまで含めた費用, 最もありそうな手順, 答え)
+    pub fn listed(&self, table: &Table, limit: usize) -> Vec<(u32, Vec<Act>, Vec<String>)> {
+        let one = |s: &(u32, u32)| {
+            let shown = self.nodes[s.1 as usize].state.shown(table)?;
+            Some((s.0, self.paths(vec![(self.work, s.0, s.1)], 1).pop()?.1, shown))
+        };
+        self.stops.iter().filter_map(one).take(limit).collect()
+    }
+
     /// 答えとして選んだものを出す、最もありそうな手順
     pub fn chosen(&self, table: &Table) -> Option<Vec<Act>> {
         let best = self.best(table)?;
