@@ -217,7 +217,12 @@ fn small_talk(voice: &Path, corrections: &Path) -> Result<(), String> {
     println!("onjel: {}", talk::chat::HELLO);
     loop {
         let Some(line) = ask()?.filter(|l| !l.is_empty()) else { return Ok(()) };
-        let (command, rest) = line.split_once(char::is_whitespace).unwrap_or((&line, ""));
+        // 日本語入力のままだと「／」になり、後ろの空白も省かれやすい
+        let line = line.strip_prefix('／').map(|l| format!("/{l}")).unwrap_or(line);
+        let (command, rest) = ["/直す", "/なぜ", "/一覧", "/消す"]
+            .into_iter()
+            .find_map(|c| Some((c, line.strip_prefix(c)?)))
+            .unwrap_or((&line, ""));
         match (command, rest.trim()) {
             ("/なぜ", _) => println!("{}", chat.why(&voice, &taught)),
             ("/一覧", _) => println!("{}", taught.list(&voice)),
