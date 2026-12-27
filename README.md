@@ -3,7 +3,7 @@ An intelligence designed as a replacement for Claude
 
 **目指すもの**：LLM に依らず、自分を記述・改善しながら知能を獲得し、最終的に LLM 以上の汎用な出力に届く系。意図を伝える手間は、最初はかかってもよいとしています。
 
-**いまの姿**：知識をほとんど持たずに始まり、例を見せるだけで意図を受け取り、よく出る手順に名前を付けて育ちます。LLM は使っていません。まだ、整数や文字列の短い変換を覚える段階で、目指すものには遠く届いていません。
+**いまの姿**：知識をほとんど持たずに始まり、例を見せるだけで意図を受け取り、よく出る手順に名前を付けて育ちます。LLM は使っていません。まだ、整数や文字列の短い変換を覚え、片言の雑談を返す段階で、目指すものには遠く届いていません。
 
 目標・制約・これまでにわかったことの根拠は [research/](research/README.md) にまとめています。
 
@@ -49,9 +49,36 @@ $ onjel teach 倍の最大
 | `onjel build [--improve]` | 経験から次の版を作り、監査待ちで止まる |
 | `onjel show` | 監査票を見る |
 | `onjel approve 理由` / `reject 理由` | 承認して公開する / 却下する |
-| `onjel experiment 種類` | 下の実験を再現する（16スレッドのPCで各1分以内）。実際の質問での実験（`reach` / `tune` / `dev` / `topics` / `holdout` / `versions`）は [research/11](research/11_実際の質問での実験の設計.md)、学ぶ問題を指定する `train` と候補を書き出す `candidates` は [research/20](research/20_M2の測り方.md)、雑談の返事を選ぶ `talk` と手がかりを書き出す `talk-clues` は [research/21](research/21_雑談を計画に入れる.md) |
+| `onjel study --learn 一覧` | 対話の記録から、雑談のしかたを学ぶ |
+| `onjel talk` | 雑談する。返事を直して教えられる |
+| `onjel experiment 種類` | 下の実験を再現する（16スレッドのPCで各1分以内）。実際の質問での実験（`reach` / `tune` / `dev` / `topics` / `holdout` / `versions`）は [research/11](research/11_実際の質問での実験の設計.md)、学ぶ問題を指定する `train` と候補を書き出す `candidates` は [research/20](research/20_M2の測り方.md)、雑談の `talk-teach` / `talk-say` / `talk-weigh` は [research/21](research/21_雑談を計画に入れる.md) |
 
 教わった内容と版は `state/` に入ります（Git の管理外）。
+
+### 雑談
+
+日本語の対話の記録（[RealPersonaChat](https://github.com/nu-dialogue/real-persona-chat)、CC BY-SA 4.0）を各自で取得し、CPU だけで学ばせます。
+
+```
+python -I -X utf8 research/prototypes/talk_split.py real-persona-chat-v1.0.0.zip data/talk
+onjel study --learn data/talk/learn-s1.jsonl
+onjel talk
+```
+
+返事がおかしいときは、その場で直せます。覚える前に、何が決め手になり、どの返事が変わるかを見せるので、よければ `y` で認めてください。1回の直しでも、似た話に広がることがあります。
+
+```
+> 花粉症がつらい
+onjel: 辛いです。
+> /直す それは大変ですね。
+（決め手と、返事が変わる例の説明）
+> y
+onjel: それは大変ですね。
+> 昨日から熱があって、しんどいです
+onjel: それはしんどいですね。
+```
+
+まだ意味はよく読めません。逆の意味の話に広がることもあります（[research/21](research/21_雑談を計画に入れる.md) の 21.12）。
 
 ## しくみ
 
