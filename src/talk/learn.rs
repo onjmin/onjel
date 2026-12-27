@@ -3,7 +3,8 @@
 //! 対話の途中で止め、本物の返事を、ほかの返事に混ぜて当てる。混ぜる返事は、試験と同じ2通りの取り方で、
 //! 経験した対話の中から選ぶ。外れた分だけ重みを直すのは、表の実験の [`crate::table::learn`] と同じ。
 
-use super::clue::{Memory, Said, Scene, Use};
+use super::clue::{Memory, Said, Scene, Use, when};
+use super::net::{self, Net, dot};
 use super::{Question, Talk};
 use crate::rng::Rng;
 use rayon::prelude::*;
@@ -34,6 +35,7 @@ pub struct Config {
     /// 経験がないときの、一致の重み
     pub first: f32,
     pub batch: usize,
+    pub net: net::Config,
 }
 
 impl Default for Config {
@@ -49,6 +51,7 @@ impl Default for Config {
             slots: 22,
             first: 0.02,
             batch: 128,
+            net: net::Config::default(),
         }
     }
 }
@@ -57,10 +60,11 @@ impl Default for Config {
 pub struct Version {
     pub memory: Memory,
     pub weights: Vec<f32>,
+    pub net: Option<Net>,
     pub config: Config,
 }
 
-fn chances(scores: &[f32]) -> Vec<f32> {
+pub fn chances(scores: &[f32]) -> Vec<f32> {
     let max = scores.iter().copied().fold(f32::MIN, f32::max);
     let e: Vec<f32> = scores.iter().map(|s| (s - max).exp()).collect();
     let sum: f32 = e.iter().sum();
@@ -149,7 +153,8 @@ pub fn learn(talks: &[Talk], config: &Config, seed: u64) -> Version {
             );
         }
     }
-    Version { memory, weights, config: config.clone() }
+    let net = (config.net.wide > 0).then(|| net::learn(&memory, config, seed));
+    Version { memory, weights, net, config: config.clone() }
 }
 
 impl Version {
@@ -160,9 +165,11 @@ impl Version {
         let like = context.last().map(|l| self.memory.recall(l, using.recall, &(0..0), &mut Vec::new()));
         let like = like.unwrap_or_default();
         let scene = Scene::new(&self.memory, &context, &like, using, slots);
+        let asked = self.net.as_ref().map(|n| (n, n.asked(&context, when(context.len()) as usize)));
         let score = |t: &String| {
-            let mut score = 0.0;
-            scene.each(&scene.view(&self.memory.hear(t)), |s, v| score += self.weights[s as usize] * v);
+            let said = self.memory.hear(t);
+            let mut score = asked.as_ref().map_or(0.0, |(n, u)| self.config.net.trust * dot(u, &n.reply(&said)));
+            scene.each(&scene.view(&said), |s, v| score += self.weights[s as usize] * v);
             score
         };
         choices.iter().map(score).collect()

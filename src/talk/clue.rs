@@ -60,9 +60,16 @@ pub struct Said {
     topic: Topic,
 }
 
+impl Said {
+    /// 並びの番号と珍しさ
+    pub fn bits(&self) -> impl Iterator<Item = (u32, f32)> + '_ {
+        self.grams.iter().map(|g| (g.key, g.bits))
+    }
+}
+
 /// 番号はすでに散らしてあるので、そのまま使う
 #[derive(Default)]
-struct Plain(u64);
+pub struct Plain(u64);
 
 impl Hasher for Plain {
     fn finish(&self) -> u64 {
@@ -76,7 +83,7 @@ impl Hasher for Plain {
     }
 }
 
-type Keyed<T> = HashMap<u32, T, BuildHasherDefault<Plain>>;
+pub type Keyed<T> = HashMap<u32, T, BuildHasherDefault<Plain>>;
 
 fn mix(a: u64, b: u64) -> u64 {
     let x = (a ^ b.rotate_left(32)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
@@ -135,6 +142,11 @@ fn sized(v: Vec<f32>) -> Topic {
 /// 話題の近さ。向きの近さを、どちらかの話題がはっきりしないときは控えめにする。
 fn near(a: &Topic, b: &Topic) -> f32 {
     a.0.iter().zip(&b.0).map(|(a, b)| a * b).sum::<f32>() / ((a.1 + FAINT) * (b.1 + FAINT))
+}
+
+/// 会話のどのあたりか。`said` は、ここまでの発言の数。
+pub fn when(said: usize) -> u64 {
+    bucket(said, &[3, 5, 9, 17, 24, 27, 29])
 }
 
 fn bucket(n: usize, edges: &[usize]) -> u64 {
@@ -255,6 +267,15 @@ impl Memory {
         let grams: Vec<Gram> = keys.into_iter().map(gram).collect();
         let size = grams.iter().map(|g| g.bits * g.bits).sum::<f32>().sqrt();
         Said { grams, chars, size, topic: (vec![], 0.0) }
+    }
+
+    /// 長さが `long` までで、`least` 個以上の発言に現れた並び
+    pub fn known(&self, long: u8, least: u32) -> Vec<u32> {
+        let fits = |g: &&Gram| g.len <= long && g.count >= least;
+        let mut out: Vec<u32> = self.said.iter().flat_map(|s| &s.grams).filter(fits).map(|g| g.key).collect();
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 
     /// 経験にない発言を聞く
@@ -401,7 +422,7 @@ impl<'a> Scene<'a> {
     fn shape(&self, reply: &Said, out: &mut Vec<Clue>) {
         const CHARS: [usize; 7] = [5, 9, 13, 18, 25, 34, 45];
         let size = bucket(reply.chars, &CHARS);
-        let when = bucket(self.context.len(), &[3, 5, 9, 17, 24, 27, 29]);
+        let when = when(self.context.len());
         out.push((self.slot(2, size, when), 1.0));
         for (back, said) in self.context.iter().rev().take(2).enumerate() {
             out.push((self.slot(3, size, bucket(said.chars, &CHARS) * 2 + back as u64), 1.0));

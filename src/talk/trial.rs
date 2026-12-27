@@ -42,6 +42,15 @@ pub fn configure(text: &str) -> Result<(Config, usize, u64), String> {
             "slots" => c.slots = n as u32,
             "first" => c.first = n as f32,
             "batch" => c.batch = n as usize,
+            "wide" => c.net.wide = n as usize,
+            "long" => c.net.long = n as u8,
+            "least" => c.net.least = n as u32,
+            "net-epochs" => c.net.epochs = n as usize,
+            "net-batch" => c.net.batch = n as usize,
+            "pace" => c.net.pace = n as f32,
+            "drop" => c.net.drop = n as f32,
+            "mates" => c.net.mates = n as f32,
+            "trust" => c.net.trust = n as f32,
             _ => return Err(format!("{k} という設定はありません")),
         }
     }
@@ -66,8 +75,9 @@ pub fn run(learned: &Path, questions: &Path, set: &str, dump: Option<&str>) -> R
     };
     let (other, same) = (right("other"), right("same"));
     println!(
-        "{}対話\t別の対話 {other:.1}%\t同じ対話 {same:.1}%\t平均 {:.1}%\t学習 {learning:.1}秒\t回答 {:.2}ミリ秒/問（{}スレッド）\t{set}",
+        "{}対話 網{}\t別の対話 {other:.1}%\t同じ対話 {same:.1}%\t平均 {:.1}%\t学習 {learning:.1}秒\t回答 {:.2}ミリ秒/問（{}スレッド）\t{set}",
         talks.len(),
+        version.net.as_ref().map_or(0, |n| n.size()),
         (other + same) / 2.0,
         answering * 1000.0 / questions.len().max(1) as f64,
         rayon::current_num_threads(),

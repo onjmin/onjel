@@ -4,11 +4,13 @@
 //! 語の辞書も、話題や言い回しの一覧も持たない。手がかりは、文字の並びと、経験した対話だけ。
 //!
 //! - [`clue`]  手がかり（一致、形、結び付き、記憶、話題）
+//! - [`net`]   言葉の近さを学ぶ小さな網
 //! - [`learn`] 重みの学習と、選び方
 //! - [`trial`] 実験
 
 pub mod clue;
 pub mod learn;
+pub mod net;
 pub mod trial;
 
 use serde::Deserialize;
