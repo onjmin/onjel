@@ -1,0 +1,4 @@
+# 判定の前に残した SHA-256 と合うように、改行を変えずに置く（research/21 の 21.13）
+talk_blind_pairs.json -text
+talk_blind_key.json -text
+talk_blind_mine.json -text
