@@ -7,9 +7,11 @@
 //! ```
 
 use super::Table;
-use super::cell::{Cell, is_year};
+use super::cell::Cell;
 use super::link::Links;
 use super::score::{self, Value};
+use crate::domain::{Hole, ops};
+use crate::words::is_year;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -17,40 +19,12 @@ use std::sync::Arc;
 
 pub type Rows = Arc<[u16]>;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum Hole {
-    None,
-    Column,
-    Value,
-    Literal,
-}
-
 /// 型
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Type {
     Rows,
     Cells,
     Number,
-}
-
-macro_rules! ops {
-    ($($id:ident $name:literal $hole:ident),* $(,)?) => {
-        #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-        #[repr(u8)]
-        pub enum Op { $($id),* }
-
-        impl Op {
-            pub const ALL: &'static [Op] = &[$(Op::$id),*];
-
-            pub fn name(self) -> &'static str {
-                match self { $(Op::$id => $name),* }
-            }
-
-            pub fn hole(self) -> Hole {
-                match self { $(Op::$id => Hole::$hole),* }
-            }
-        }
-    };
 }
 
 ops! {
@@ -68,11 +42,7 @@ ops! {
 }
 
 /// 穴を埋めた素子
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct Act {
-    pub op: Op,
-    pub hole: u16,
-}
+pub type Act = crate::domain::Act<Op>;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum View {
@@ -107,10 +77,12 @@ const MAX_DEPTH: usize = 3;
 /// [`State::kind`] の種類の数
 pub const KINDS: usize = (MAX_DEPTH + 1) * 9;
 
-/// その型の並びに続けられるか。上から順に調べる。
-fn accepts(op: Op, depth: usize, top: Type, second: Type) -> bool {
+/// その種類の状態に続けられるか。スタックの上から2つの型を調べる。
+pub fn accepts(op: Op, kind: usize) -> bool {
     use Op::*;
     use Type::*;
+    let types = [Rows, Cells, Number];
+    let (depth, top, second) = (kind / 9, types[kind / 3 % 3], types[kind % 3]);
     let scalar = |t| matches!(t, Cells | Number);
     match op {
         All | Of | Lit => depth < MAX_DEPTH,
@@ -125,9 +97,7 @@ fn accepts(op: Op, depth: usize, top: Type, second: Type) -> bool {
 
 /// 種類ごとの、続けられる素子
 pub fn valid(kind: usize) -> Vec<Op> {
-    let types = [Type::Rows, Type::Cells, Type::Number];
-    let (depth, top, second) = (kind / 9, types[kind / 3 % 3], types[kind % 3]);
-    Op::ALL.iter().copied().filter(|o| accepts(*o, depth, top, second)).collect()
+    Op::ALL.iter().copied().filter(|o| accepts(*o, kind)).collect()
 }
 
 fn number(n: f64) -> Option<Val> {

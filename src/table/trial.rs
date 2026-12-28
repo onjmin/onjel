@@ -2,9 +2,12 @@
 
 use super::lab::{misplaced, record};
 use super::lang::Op;
-use super::learn::{Answered, Config, Task, Version, answer, learn};
-use super::score::correct;
+use super::score::{self, correct};
+use super::sheet::{Sheet, Task};
 use super::{Question, Table, questions, table};
+use crate::domain::Domain;
+use crate::guide::{Guide, Limit};
+use crate::learn::{Answered, Config, Version, answer, learn};
 use crate::rng::Rng;
 use crate::search::Tok;
 use rayon::prelude::*;
@@ -119,10 +122,15 @@ pub fn tune(data: &Path, setup: &Setup, dump: Option<&str>) -> Result<(), String
     Ok(())
 }
 
+fn values(a: &Answered) -> Vec<score::Value> {
+    Sheet::read(&a.shown)
+}
+
 /// 答えを、公式の採点プログラムが読む形で書き出す
 fn save(path: &str, tasks: &[Task], answers: &[Answered]) -> Result<(), String> {
     let line = |(t, a): (&Task, &Answered)| {
-        let own = a.values.iter().map(|v| v.norm().to_string());
+        let own = values(a);
+        let own = own.iter().map(|v| v.norm().to_string());
         std::iter::once(t.question.id.clone()).chain(own).collect::<Vec<_>>().join("\t")
     };
     let lines: Vec<String> = tasks.iter().zip(answers).map(line).collect();
@@ -135,7 +143,7 @@ fn chance(all: &Data, tasks: &[Task], answers: &[Answered]) -> (f64, f64) {
     let pairs: Vec<(Task, f64)> = tasks
         .par_iter()
         .zip(answers)
-        .filter_map(|(t, a)| Some((*t, f64::from(correct(&other(t)?.answer, &a.values)))))
+        .filter_map(|(t, a)| Some((*t, f64::from(correct(&other(t)?.answer, &values(a))))))
         .collect();
     let (tasks, hits): (Vec<Task>, Vec<f64>) = pairs.into_iter().unzip();
     rate(&tasks, &hits)
@@ -150,7 +158,7 @@ pub fn dev(data: &Path, config: &Config, dump: Option<&str>) -> Result<(), Strin
     Rng::new(8).shuffle(&mut train);
     let test = all.tasks(|q| held.contains(&q.id));
     println!("段2：学ぶ {}問、測る {}問（公式の分け方1）", train.len(), test.len());
-    let blank = answer(&Version::blank(), &test, config);
+    let blank = answer(&Version::blank::<Op>(), &test, config);
     println!("経験なし\t正答率 {}\t仕事量 {:.0}", percent(rate(&test, &hits(&blank))), work(&blank));
     let (version, answers) = round("学んだ版", &train, &test, config);
     let names = |p: &Vec<Tok>| p.iter().map(|t| Op::ALL[*t as usize].name()).collect::<Vec<_>>().join(" ");
@@ -185,7 +193,6 @@ pub fn dev(data: &Path, config: &Config, dump: Option<&str>) -> Result<(), Strin
 /// 正解に着いた手順を、ありそうな順に書き出す（wtq_gold.py で正しさを調べる）
 /// `margin` は、最初の正解より何ビット高い費用まで探すか。
 fn records(version: &Version, tasks: &[Task], config: &Config, margin: f64) -> Vec<String> {
-    use super::guide::{Guide, Limit, Scene};
     let limit = Limit { budget: config.budget, margin };
     tasks
         .par_iter()
@@ -194,15 +201,16 @@ fn records(version: &Version, tasks: &[Task], config: &Config, margin: f64) -> V
             let scene = version.scene(t);
             let trace = Guide::new(&version.model, &scene).search(limit, true);
             let first = trace.hits.first().map(|h| h.0);
-            let mut line = record(t.question, t.table, &scene.links, first, &trace.programs(1000), i as u64);
+            let links = &scene.domain.links;
+            let mut line = record(t.question, t.table, links, first, &trace.programs(1000), i as u64);
             // 正解を見ずに選んだ手順も添える
-            let blind = Scene::new(&t.question.text, &[], t.table, &version.rarity);
+            let blind = version.blind(t);
             let trace = Guide::new(&version.model, &blind).search(Limit { margin: config.margins.1, ..limit }, false);
-            let chosen = trace.chosen(t.table).map(|p| (0, p));
-            let values = trace.best(t.table).unwrap_or_default();
+            let chosen = trace.chosen(&blind.domain).map(|p| (0, p));
+            let values = trace.best(&blind.domain).unwrap_or_default();
             line["correct"] = correct(&t.question.answer, &values).into();
-            line["chosen"] =
-                record(t.question, t.table, &blind.links, None, chosen.as_slice(), i as u64)["programs"].take();
+            let links = &blind.domain.links;
+            line["chosen"] = record(t.question, t.table, links, None, chosen.as_slice(), i as u64)["programs"].take();
             line.to_string()
         })
         .collect()
@@ -257,7 +265,7 @@ pub fn topics(data: &Path, topics: &str, config: &Config, seed: u64, dump: &str)
                 lines.push(line.to_string());
             }
         };
-        note("across", true, 0, &Version::blank());
+        note("across", true, 0, &Version::blank::<Op>());
         for parts in [true, false] {
             let config = Config { parts, ..config.clone() };
             for size in SIZES {

@@ -1,7 +1,7 @@
 """人が手で書いたものを数える（research/22.8）。領域を足した後も、同じ数え方で比べるためのもの。
 
-    python -I -X utf8 research/prototypes/m4_count.py 核 src/table/guide.rs src/table/learn.rs \
-        表の専用 src/table/cell.rs src/table/lang.rs src/table/link.rs src/table/score.rs src/table/mod.rs
+    python -I -X utf8 research/prototypes/m4_count.py 核 src/domain.rs src/words.rs src/guide.rs src/learn.rs \
+        表の専用 src/table/cell.rs src/table/lang.rs src/table/link.rs src/table/score.rs src/table/mod.rs src/table/sheet.rs
 
 引数は「まとまりの名前 ファイル...」の繰り返し。行は、試験・コメント・空行を除いて数える。
 """

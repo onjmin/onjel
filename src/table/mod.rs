@@ -4,14 +4,13 @@
 //! 設計と結果は research/11 にある。
 
 pub mod cell;
-pub mod guide;
 pub mod holdout;
 pub mod lab;
 pub mod lang;
-pub mod learn;
 pub mod link;
 pub mod score;
 pub mod search;
+pub mod sheet;
 pub mod trial;
 pub mod versions;
 
@@ -60,7 +59,7 @@ impl Table {
         let rows = texts.first().map_or(0, Vec::len);
         let mut columns = Vec::new();
         for (source, (name, texts)) in names.iter().zip(texts).enumerate() {
-            let words = link::words(name);
+            let words = crate::words::words(name);
             let cells = cell::column(texts);
             let second = pairs(source, &cells).then(|| {
                 let texts: Vec<String> = cells.iter().map(|c| c.second().unwrap_or_default()).collect();

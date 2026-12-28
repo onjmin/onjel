@@ -8,13 +8,15 @@
 //!
 //! 手順の正しさは、書き出したものを SQL と突き合わせて、onjel の外で判定する。
 
-use super::guide::{Guide, Limit, Model, Scene, segment};
 use super::lab::record;
 use super::lang::{Act, Op};
-use super::learn::{Config, Task, Version, answer, learn};
 use super::score::correct;
+use super::sheet::Task;
 use super::trial::{Data, Setup};
+use crate::guide::{Guide, Limit, Model, segment};
+use crate::learn::{Config, Version, answer, learn};
 use crate::rng::Rng;
+use crate::search::Tok;
 use rayon::prelude::*;
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -32,14 +34,14 @@ enum Pick {
     Other,
 }
 
-/// 手順の中で、どう選んだ行を、どう使ったか
-fn pairs(prog: &[Act]) -> Vec<(Pick, Op)> {
+/// 手順（素子の番号の並び）の中で、どう選んだ行を、どう使ったか
+fn pairs(prog: &[Tok]) -> Vec<(Pick, Op)> {
     use Op::*;
     // スタックの各段について、その行を選んだ操作の集まり。数だけの段は空。
     let mut stack: Vec<Vec<Pick>> = Vec::new();
     let mut out = Vec::new();
-    for act in prog {
-        match act.op {
+    for op in prog.iter().map(|t| Op::ALL[*t as usize]) {
+        match op {
             All => stack.push(vec![Pick::All]),
             Of => stack.push(vec![Pick::Other]),
             Lit => stack.push(vec![]),
@@ -47,7 +49,7 @@ fn pairs(prog: &[Act]) -> Vec<(Pick, Op)> {
                 stack.pop();
                 let mut rows = stack.pop().unwrap_or_default();
                 rows.retain(|p| *p != Pick::All);
-                rows.push(if act.op == In { Pick::Other } else { Pick::Compare });
+                rows.push(if op == In { Pick::Other } else { Pick::Compare });
                 stack.push(rows);
             }
             And | Or | Minus => {
@@ -65,8 +67,8 @@ fn pairs(prog: &[Act]) -> Vec<(Pick, Op)> {
             }
             First | Last | Most | Least | Next | Prev | After | Before | Same => {
                 let rows = stack.pop().unwrap_or_default();
-                out.extend(rows.iter().map(|p| (*p, act.op)));
-                stack.push(match act.op {
+                out.extend(rows.iter().map(|p| (*p, op)));
+                stack.push(match op {
                     // 「全行 最大の行 先頭」は、元が全行だけなので、絞った行とはみなさない
                     First | Last | Most | Least if rows == [Pick::All] => rows,
                     // 「〜より前は何人か」は、大小でも以前の行でも解ける
@@ -75,7 +77,7 @@ fn pairs(prog: &[Act]) -> Vec<(Pick, Op)> {
                 });
             }
             Count | Sum | Mean | Max | Min | Common | Rare => {
-                out.extend(stack.pop().unwrap_or_default().into_iter().map(|p| (p, act.op)));
+                out.extend(stack.pop().unwrap_or_default().into_iter().map(|p| (p, op)));
                 stack.push(vec![]);
             }
             Get | Uniq | AsNumber | AsYear => {}
@@ -85,17 +87,17 @@ fn pairs(prog: &[Act]) -> Vec<(Pick, Op)> {
 }
 
 /// 「大小 × 数える」を含む手順
-fn compare_count(prog: &[Act]) -> bool {
+fn compare_count(prog: &[Tok]) -> bool {
     pairs(prog).iter().any(|(p, u)| *p == Pick::Compare && *u == Op::Count)
 }
 
 /// 「絞った行 × 端」を含む手順
-fn picked_edge(prog: &[Act]) -> bool {
+fn picked_edge(prog: &[Tok]) -> bool {
     use Op::*;
     pairs(prog).iter().any(|(p, u)| *p != Pick::All && matches!(u, First | Last | Most | Least | Max | Min))
 }
 
-fn held(combo: &str) -> Result<fn(&[Act]) -> bool, String> {
+fn held(combo: &str) -> Result<fn(&[Tok]) -> bool, String> {
     match combo {
         "大小×数える" => Ok(compare_count),
         "絞った行×端" => Ok(picked_edge),
@@ -152,13 +154,13 @@ fn chosen(v: &Version, tasks: &[Task], config: &Config, tag: &serde_json::Value)
         .par_iter()
         .map(|t| {
             let q = t.question;
-            let scene = Scene::new(&q.text, &[], t.table, &v.rarity);
+            let scene = v.blind(t);
             let trace = Guide::new(&v.model, &scene).search(limit, false);
-            let right = correct(&q.answer, &trace.best(t.table).unwrap_or_default());
-            let prog = trace.chosen(t.table);
+            let right = correct(&q.answer, &trace.best(&scene.domain).unwrap_or_default());
+            let prog = trace.chosen(&scene.domain);
             let used = prog.as_ref().is_some_and(|p| segment(p, &v.model.parts).iter().any(|s| s.1 > 1));
             let found: Vec<(u32, Vec<Act>)> = prog.into_iter().map(|p| (0, p)).collect();
-            let mut line = record(q, t.table, &scene.links, None, &found, number(&q.id));
+            let mut line = record(q, t.table, &scene.domain.links, None, &found, number(&q.id));
             let programs = line["programs"].take();
             let mut line = tag.clone();
             line["id"] = q.id.clone().into();
@@ -180,7 +182,8 @@ fn reached(v: &Version, tasks: &[Task], config: &Config, tag: &serde_json::Value
         .map(|t| {
             let scene = v.scene(t);
             let trace = Guide::new(&v.model, &scene).search(limit, true);
-            let mut r = record(t.question, t.table, &scene.links, None, &trace.programs(1000), number(&t.question.id));
+            let links = &scene.domain.links;
+            let mut r = record(t.question, t.table, links, None, &trace.programs(1000), number(&t.question.id));
             let mut line = tag.clone();
             line["id"] = t.question.id.clone().into();
             line["programs"] = r["programs"].take();
@@ -213,7 +216,7 @@ pub fn run(data: &Path, path: &str, setup: &Setup, dump: &str) -> Result<(), Str
         .tasks(|q| combos.iter().any(|c| split.role[&((*c).clone(), role.into())].contains(&q.id)))
         .iter()
         .map(|t| {
-            let none = super::link::Links::new("", t.table, &super::link::Rarity::new([]));
+            let none = super::link::Links::new("", t.table, &crate::words::Rarity::new([]));
             let r = record(t.question, t.table, &none, None, &[], number(&t.question.id));
             json!({ "id": r["id"], "context": r["context"], "orders": r["orders"] }).to_string()
         })
@@ -248,7 +251,7 @@ pub fn run(data: &Path, path: &str, setup: &Setup, dump: &str) -> Result<(), Str
             Rng::new(setup.seed).shuffle(&mut pool);
             let clean: Vec<Task> = pool.iter().filter(|t| !gone.contains(&t.question.id)).copied().collect();
             let tag = |arm: &str, parts: bool, size: usize| json!({ "combo": combo, "arm": arm, "parts": parts, "size": size, "seed": setup.seed, "fold": fold });
-            put(&mut files.chosen, &chosen(&Version::blank(), &test, &setup.config, &tag("blank", false, 0)).0)?;
+            put(&mut files.chosen, &chosen(&Version::blank::<Op>(), &test, &setup.config, &tag("blank", false, 0)).0)?;
             for (arm, from) in [("A", &clean), ("Ax", &clean), ("B", &pool)] {
                 for size in SIZES {
                     if size > setup.tasks || size < setup.least {
@@ -268,10 +271,7 @@ pub fn run(data: &Path, path: &str, setup: &Setup, dump: &str) -> Result<(), Str
                             put(&mut files.reach, &reached(&v, &test, &config, &tag))?;
                         }
                         let leak: Vec<f64> = log.iter().map(|p| (p.leak * 1e4).round() / 1e4).collect();
-                        let bad = v.model.parts.iter().filter(|p| {
-                            let acts: Vec<Act> = p.iter().map(|t| Act { op: Op::ALL[*t as usize], hole: 0 }).collect();
-                            held(&acts)
-                        });
+                        let bad = v.model.parts.iter().filter(|p| held(p));
                         let mut line = tag.clone();
                         let other: Vec<_> = plain.iter().zip(answer(&v, &plain, &config)).collect();
                         let right = other.iter().filter(|o| o.1.correct).count();
@@ -304,7 +304,7 @@ mod tests {
     #[test]
     fn 取り置いた組合せを見分ける() {
         use Op::*;
-        let p = |ops: &[Op]| ops.iter().map(|op| Act { op: *op, hole: 0 }).collect::<Vec<_>>();
+        let p = |ops: &[Op]| ops.iter().map(|op| *op as Tok).collect::<Vec<_>>();
         assert!(compare_count(&p(&[All, Lit, Above, Count])));
         assert!(compare_count(&p(&[All, Lit, Above, Of, And, Get, Uniq, Count])));
         assert!(!compare_count(&p(&[All, Lit, Above, Get])));

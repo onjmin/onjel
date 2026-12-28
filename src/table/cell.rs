@@ -2,8 +2,8 @@
 //!
 //! 読み方は、数字と月の名前の表記だけに基づく。
 
-use super::link;
 use super::score::Value;
+use crate::words::{is_year, words};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Date {
@@ -54,10 +54,6 @@ pub fn month(w: &str) -> Option<u32> {
     let i =
         MONTHS.iter().position(|m| *m == w || (w.len() == 3 && m.starts_with(w)) || (w == "sept" && m.len() == 9))?;
     Some(i as u32 + 1)
-}
-
-pub fn is_year(n: f64) -> bool {
-    (1000.0..=2100.0).contains(&n) && n.fract() == 0.0
 }
 
 /// 文字列の中の数を、左から順に読む。
@@ -132,7 +128,7 @@ pub fn date(words: &[String]) -> Option<Date> {
 
 impl Cell {
     fn new(text: &str) -> Cell {
-        let words = link::words(text);
+        let words = words(text);
         let n = numbers(text);
         let date = date(&words);
         let order = clock(text).or(date.map(Date::order)).or(n.first().copied());

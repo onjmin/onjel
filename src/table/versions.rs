@@ -1,16 +1,19 @@
 //! 問題の一覧（JSONL）を渡して測る。小さな言語モデルと比べる評価の版（M1）は `wtq_versions.py`、
 //! 同じ量の経験で学ぶ網と比べる問題（M2）は `m2_split.py` が作る。
 
-use super::guide::{Guide, Limit, Scene};
 use super::holdout::number;
 use super::lab::record;
-use super::lang::{Act, Hole, Op, Val, columns, run as replay, show};
-use super::learn::{Answered, Config, Task, Version, answer, learn};
-use super::link::{self, Links, Rarity};
+use super::lang::{Act, Op, Val, columns, run as replay, show};
+use super::link::{self, Links};
 use super::score::{Value, correct, values};
+use super::sheet::Task;
 use super::trial::{Data, hits, ids, percent, rate};
 use super::{Question, Table};
+use crate::domain::Hole;
+use crate::guide::{Guide, Limit};
+use crate::learn::{Answered, Config, Version, answer, learn};
 use crate::rng::Rng;
+use crate::words::Rarity;
 use rayon::prelude::*;
 use serde_json::{Value as Json, json};
 use std::collections::{HashMap, HashSet};
@@ -49,9 +52,10 @@ const OTHERS: usize = 4;
 /// - `share`：見つかった候補の確からしさの合計に占める割合。
 /// - `rank`：正解が候補の何番目にあったか（1から）。見つけた範囲に無ければ無し。採点と同じく、答えた後に正解と比べる。
 fn detail(version: &Version, t: &Task, a: &Answered, config: &Config) -> Result<String, String> {
-    let scene = Scene::new(&t.question.text, &[], t.table, &version.rarity);
+    let scene = version.blind(t);
+    let links = &scene.domain.links;
     let limit = Limit { budget: config.budget, margin: config.margins.1 };
-    let found = Guide::new(&version.model, &scene).search(limit, false).candidates(t.table);
+    let found = Guide::new(&version.model, &scene).search(limit, false).candidates(&scene.domain);
     if found.first().map(|c| &c.shown).into_iter().flatten().ne(&a.shown) {
         return Err(format!("{}: 選んだ手順の答えが、測ったときの答えと違います", t.question.id));
     }
@@ -59,7 +63,7 @@ fn detail(version: &Version, t: &Task, a: &Answered, config: &Config) -> Result<
     let name = |c: usize| json!([t.table.columns[c].source, t.table.columns[c].name.replace('\n', " ")]);
     let mut lines = Vec::new();
     for c in found.iter().take(1 + OTHERS) {
-        let state = replay(&c.program, t.table, &scene.links).filter(|s| s.shown(t.table).as_ref() == Some(&c.shown));
+        let state = replay(&c.program, t.table, links).filter(|s| s.shown(t.table).as_ref() == Some(&c.shown));
         let state = state.ok_or(format!("{}: 手順を実行し直すと、答えが違います", t.question.id))?;
         let from = match state.result() {
             Some(Val::Cells { column, .. }) => name(*column as usize),
@@ -68,8 +72,8 @@ fn detail(version: &Version, t: &Task, a: &Answered, config: &Config) -> Result<
         lines.push(json!({
             "pred": c.shown,
             "correct": right(&c.shown),
-            "program": show(&c.program, t.table, &scene.links),
-            "columns": columns(&c.program, &scene.links).into_iter().map(name).collect::<Vec<_>>(),
+            "program": show(&c.program, t.table, links),
+            "columns": columns(&c.program, links).into_iter().map(name).collect::<Vec<_>>(),
             "answer_column": from,
             "share": (c.share * 1e4).round() / 1e4,
         }));
@@ -167,7 +171,7 @@ pub fn candidates(
 ) -> Result<(), String> {
     let texts = learned.map_or(Ok(vec![]), |l| read(Path::new(l)))?;
     let rarity = Rarity::new(texts.iter().map(|g| g.0.text.as_str()));
-    let version = Version { rarity, ..Version::blank() };
+    let version = Version { rarity, ..Version::blank::<Op>() };
     let limit = Limit { budget: config.budget, margin: 1e6 };
     let fail = |e: std::io::Error| format!("{dump}: {e}");
     let mut file = std::io::BufWriter::new(std::fs::File::create(dump).map_err(fail)?);
@@ -177,20 +181,21 @@ pub fn candidates(
         given.retain(|g| done.insert(g.0.id.clone()));
         for some in given.chunks(256) {
             let line = |(q, table): &(Question, Table)| {
-                let scene = Scene::new(&q.text, &[], table, &version.rarity);
+                let scene = version.blind(&Task { question: q, table });
+                let (domain, links) = (&scene.domain, &scene.domain.links);
                 let trace = Guide::new(&version.model, &scene).search(limit, false);
-                let run = |program: &[Act]| replay(program, table, &scene.links).and_then(|s| s.shown(table));
+                let run = |program: &[Act]| replay(program, table, links).and_then(|s| s.shown(table));
                 let one = |(cost, program, shown): (u32, Vec<Act>, Option<Vec<String>>)| {
                     let own = run(&program);
                     if own.is_none() || shown.is_some_and(|s| own != Some(s)) {
                         return Err(format!("{}: 手順を実行し直すと、答えが違います", q.id));
                     }
-                    let text = show(&program, table, &scene.links);
+                    let text = show(&program, table, links);
                     Ok(json!({ "cost": f64::from(cost) / 256.0, "text": text, "answer": own }))
                 };
                 let found: Vec<_> = match ways {
-                    Some(n) => trace.spelled(table, n).into_iter().map(|(c, p)| (c, p, None)).collect(),
-                    None => trace.listed(table, MOST).into_iter().map(|(c, p, s)| (c, p, Some(s))).collect(),
+                    Some(n) => trace.spelled(domain, n).into_iter().map(|(c, p)| (c, p, None)).collect(),
+                    None => trace.listed(domain, MOST).into_iter().map(|(c, p, s)| (c, p, Some(s))).collect(),
                 };
                 let found: Vec<Json> = found.into_iter().map(one).collect::<Result<_, _>>()?;
                 Ok(json!({ "id": q.id, "context": q.context, "work": trace.work, "candidates": found }).to_string())

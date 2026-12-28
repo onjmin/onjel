@@ -1,11 +1,12 @@
 //! 段1：言語モデルも経験も使わずに、正解に着く手順がどれだけ見つかるかを測る。
 
 use super::lang::{Act, run_fully, show};
-use super::link::{Links, Rarity};
+use super::link::Links;
 use super::score::correct;
 use super::search::{Reach, search};
 use super::{Question, Table, questions, table};
 use crate::rng::Rng;
+use crate::words::Rarity;
 use rayon::prelude::*;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};

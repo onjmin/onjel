@@ -6,14 +6,12 @@
 //!
 //! これを数回繰り返したものが1つの版になる。
 
-use super::guide::{Guide, Limit, Model, Scene, WEIGHTS};
-use super::lang::{Act, Op};
-use super::link::Rarity;
-use super::score::{Value, correct, values};
-use super::{Question, Table};
+use crate::domain::{Act, Domain, Op};
+use crate::guide::{Guide, Limit, Model, Scene, WEIGHTS};
 use crate::mind::Learner;
 use crate::rng::Rng;
 use crate::search::Tok;
+use crate::words::Rarity;
 use rayon::prelude::*;
 use std::collections::HashMap;
 
@@ -35,8 +33,8 @@ pub struct Config {
     pub programs: usize,
     /// 最初の答えより何ビット高い費用まで探すか（学ぶとき、試すとき）
     pub margins: (f64, f64),
-    /// 取り置いた組合せを含む手順を見分けるもの。学び方は変えず、漏れの割合を数えるのに使う。
-    pub watch: Option<fn(&[Act]) -> bool>,
+    /// 取り置いた組合せを含む手順（素子の番号の並び）を見分けるもの。学び方は変えず、漏れの割合を数えるのに使う。
+    pub watch: Option<fn(&[Tok]) -> bool>,
     /// 見分けた手順を、学ぶ対象から外すか
     pub forbid: bool,
 }
@@ -59,11 +57,13 @@ impl Default for Config {
     }
 }
 
-/// 表を読み込んだ質問
-#[derive(Clone, Copy)]
-pub struct Task<'a> {
-    pub question: &'a Question,
-    pub table: &'a Table,
+/// 学ぶ問題。正しい手順は持たない。
+pub trait Problem: Sync {
+    type Domain: Domain;
+    fn text(&self) -> &str;
+    /// この質問から見た領域
+    fn domain(&self, rarity: &Rarity) -> Self::Domain;
+    fn answer(&self) -> &<Self::Domain as Domain>::Answer;
 }
 
 /// 学んだもの。語の珍しさも、経験した質問だけから数える。
@@ -73,12 +73,18 @@ pub struct Version {
 }
 
 impl Version {
-    pub fn blank() -> Version {
-        Version { model: Model::default(), rarity: Rarity::new([]) }
+    pub fn blank<O: Op>() -> Version {
+        Version { model: Model::blank::<O>(), rarity: Rarity::new([]) }
     }
 
-    pub fn scene<'a>(&self, t: &Task<'a>) -> Scene<'a> {
-        Scene::new(&t.question.text, &t.question.answer, t.table, &self.rarity)
+    /// 正解を添えた問題
+    pub fn scene<'a, P: Problem>(&self, p: &'a P) -> Scene<'a, P::Domain> {
+        Scene::new(p.text(), p.domain(&self.rarity), Some(p.answer()), &self.rarity)
+    }
+
+    /// 正解を伏せた問題
+    pub fn blind<P: Problem>(&self, p: &P) -> Scene<'_, P::Domain> {
+        Scene::new(p.text(), p.domain(&self.rarity), None, &self.rarity)
     }
 }
 
@@ -93,34 +99,38 @@ pub struct Progress {
 }
 
 /// 1問について、見つけた手順と仕事量、最も確からしい手順の番号、漏れの割合
-type Found = (Vec<Vec<Act>>, u64, usize, f64);
+type Found<O> = (Vec<Vec<Act<O>>>, u64, usize, f64);
 
-pub fn learn(tasks: &[Task], config: &Config, seed: u64) -> (Version, Vec<Progress>) {
-    let rarity = Rarity::new(tasks.iter().map(|t| t.question.text.as_str()));
-    let mut version = Version { model: Model::default(), rarity };
+fn ops<O: Op>(prog: &[Act<O>]) -> Vec<Tok> {
+    prog.iter().map(|a| a.op.number() as Tok).collect()
+}
+
+pub fn learn<P: Problem>(tasks: &[P], config: &Config, seed: u64) -> (Version, Vec<Progress>) {
+    let blank = Version::blank::<<P::Domain as Domain>::Op>();
     let mut log = Vec::new();
     if tasks.is_empty() {
-        return (Version::blank(), log);
+        return (blank, log);
     }
-    let scenes: Vec<Scene> = tasks.par_iter().map(|t| version.scene(t)).collect();
+    let mut version = Version { rarity: Rarity::new(tasks.iter().map(P::text)), ..blank };
+    let scenes: Vec<Scene<P::Domain>> = tasks.par_iter().map(|t| version.scene(t)).collect();
     let limit = Limit { budget: config.budget, margin: config.margins.0 };
     let mut squares = vec![0.0f32; WEIGHTS];
     let mut rng = Rng::new(seed);
     for _ in 0..config.rounds {
         // 正解に着く手順を探す
         let model = &version.model;
-        let found: Vec<Found> = scenes
+        let found: Vec<Found<<P::Domain as Domain>::Op>> = scenes
             .par_iter()
             .map(|s| {
                 let mut g = Guide::new(model, s);
                 let t = g.search(limit, true);
-                let mut progs: Vec<Vec<Act>> = t.programs(config.programs).into_iter().map(|p| p.1).collect();
+                let mut progs: Vec<Vec<Act<_>>> = t.programs(config.programs).into_iter().map(|p| p.1).collect();
                 let mut share = g.shares(&progs);
                 let mut leak = 0.0;
                 if let Some(held) = config.watch {
-                    leak = progs.iter().zip(&share).filter(|p| held(p.0)).map(|p| f64::from(*p.1)).sum();
+                    leak = progs.iter().zip(&share).filter(|p| held(&ops(p.0))).map(|p| f64::from(*p.1)).sum();
                     if config.forbid {
-                        progs.retain(|p| !held(p));
+                        progs.retain(|p| !held(&ops(p)));
                         share = g.shares(&progs);
                     }
                 }
@@ -130,9 +140,8 @@ pub fn learn(tasks: &[Task], config: &Config, seed: u64) -> (Version, Vec<Progre
             .collect();
         // 最も確からしい手順の中で、繰り返す並びに名前を付ける
         if config.parts {
-            let texts =
-                found.iter().filter(|f| !f.0.is_empty()).map(|f| f.0[f.2].iter().map(|a| a.op as Tok).collect());
-            version.model.parts = config.learner.name_repeats(Op::ALL.len(), texts.collect()).0;
+            let texts = found.iter().filter(|f| !f.0.is_empty()).map(|f| ops(&f.0[f.2])).collect();
+            version.model.parts = config.learner.name_repeats(<P::Domain as Domain>::Op::ALL.len(), texts).0;
         }
         let mut order: Vec<usize> = (0..scenes.len()).filter(|i| !found[*i].0.is_empty()).collect();
         log.push(Progress {
@@ -174,24 +183,22 @@ pub fn learn(tasks: &[Task], config: &Config, seed: u64) -> (Version, Vec<Progre
 
 /// 正解を見ずに答えた結果
 pub struct Answered {
-    pub values: Vec<Value>,
-    /// 表に書かれているままの文字
+    /// 答えの、元のままの文字
     pub shown: Vec<String>,
     pub correct: bool,
     pub work: u64,
 }
 
-pub fn answer(version: &Version, tasks: &[Task], config: &Config) -> Vec<Answered> {
+pub fn answer<P: Problem>(version: &Version, tasks: &[P], config: &Config) -> Vec<Answered> {
     let limit = Limit { budget: config.budget, margin: config.margins.1 };
     tasks
         .par_iter()
         .map(|t| {
             // 正解は渡さない。採点にだけ使う。
-            let scene = Scene::new(&t.question.text, &[], t.table, &version.rarity);
+            let scene = version.blind(t);
             let trace = Guide::new(&version.model, &scene).search(limit, false);
-            let shown = trace.shown(t.table).unwrap_or_default();
-            let values = values(shown.iter().map(|s| Value::text(s)));
-            Answered { correct: correct(&t.question.answer, &values), values, shown, work: trace.work }
+            let shown = trace.shown(&scene.domain).unwrap_or_default();
+            Answered { correct: P::Domain::correct(t.answer(), &P::Domain::read(&shown)), shown, work: trace.work }
         })
         .collect()
 }
@@ -199,6 +206,7 @@ pub fn answer(version: &Version, tasks: &[Task], config: &Config) -> Vec<Answere
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::table::{Question, Table, lang, score::Value, sheet::Task};
 
     /// 「how many」が数えることだと、質問と答えだけから覚え、見ていない表で使える。同じ種なら同じ版になる。
     #[test]
@@ -246,7 +254,7 @@ mod tests {
         };
         let (version, _) = learn(&tasks[..cut], &config, 1);
         assert!(score(&version) > 0.9, "{}", score(&version));
-        assert!(score(&Version::blank()) < 0.5);
+        assert!(score(&Version::blank::<lang::Op>()) < 0.5);
         assert!(version.model.weights == learn(&tasks[..cut], &config, 1).0.model.weights);
     }
 }

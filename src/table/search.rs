@@ -4,9 +4,10 @@
 //! 経験による重みは、まだ使っていない。
 
 use super::Table;
-use super::lang::{Act, Hole, KINDS, Op, State, valid};
+use super::lang::{Act, KINDS, Op, State, valid};
 use super::link::Links;
 use super::score::{Value, correct};
+use crate::domain::Hole;
 use std::cmp::Reverse;
 use std::collections::hash_map::Entry;
 use std::collections::{BinaryHeap, HashMap};
@@ -151,9 +152,9 @@ impl Reach {
 #[cfg(test)]
 mod tests {
     use super::super::lang::{Act, Op, run, run_fully, show};
-    use super::super::link::Rarity;
     use super::super::score::values;
     use super::*;
+    use crate::words::Rarity;
 
     fn solve(question: &str, answer: &[&str]) -> Vec<String> {
         let t = Table::parse(
