@@ -2,16 +2,18 @@
 //! 同じ量の経験で学ぶ網と比べる問題（M2）は `m2_split.py` が作る。
 
 use super::guide::{Guide, Limit, Scene};
-use super::lang::{Act, Val, columns, run as replay, show};
+use super::holdout::number;
+use super::lab::record;
+use super::lang::{Act, Hole, Op, Val, columns, run as replay, show};
 use super::learn::{Answered, Config, Task, Version, answer, learn};
-use super::link::Rarity;
+use super::link::{self, Links, Rarity};
 use super::score::{Value, correct, values};
 use super::trial::{Data, hits, ids, percent, rate};
 use super::{Question, Table};
 use crate::rng::Rng;
 use rayon::prelude::*;
 use serde_json::{Value as Json, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::Path;
 use std::time::Instant;
@@ -187,4 +189,104 @@ pub fn candidates(lists: &str, learned: Option<&str>, config: &Config, dump: &st
     file.flush().map_err(fail)?;
     println!("{}問の候補を書き出しました", done.len());
     Ok(())
+}
+
+/// [`show`] の文字を読み直した手順。同じ名前の列などで、読み方が2つ以上になることがある。
+fn parses(text: &str, table: &Table, links: &mut Links) -> Vec<Vec<Act>> {
+    if text.is_empty() {
+        return vec![vec![]];
+    }
+    let mut out = Vec::new();
+    for op in Op::ALL {
+        let Some(rest) = text.strip_prefix(op.name()) else { continue };
+        // 穴に入る候補の番号と、その後ろに残る文字
+        let mut ends: Vec<(usize, &str)> = Vec::new();
+        let named = |rest: &'_ str, i: usize| rest.starts_with(&table.columns[i].name.replace('\n', " "));
+        match (op.hole(), rest.strip_prefix('[')) {
+            (Hole::None, _) => ends.push((0, rest)),
+            (_, None) => {}
+            (Hole::Literal, Some(rest)) => {
+                let tail = |t: &str| rest.strip_prefix(t)?.strip_prefix(']');
+                ends.extend(links.literals.iter().enumerate().filter_map(|(i, l)| Some((i, tail(&l.text)?))));
+            }
+            (hole, Some(rest)) => {
+                for i in (0..table.columns.len()).filter(|i| named(rest, *i)) {
+                    let rest = &rest[table.columns[i].name.len()..];
+                    if hole == Hole::Column {
+                        ends.extend(rest.strip_prefix(']').map(|r| (i, r)));
+                    } else if let Some((phrase, rest)) = rest.strip_prefix('=').and_then(|r| r.split_once(']')) {
+                        let phrase: Vec<String> = phrase.split(' ').map(String::from).collect();
+                        let known = links.values.iter().position(|v| v.1.column == i && v.1.phrase == phrase);
+                        let at = known.unwrap_or_else(|| {
+                            let v = link::Value { column: i, at: 0, whole: false, phrase, rows: [].into() };
+                            links.values.push((0.0, v));
+                            links.values.len() - 1
+                        });
+                        ends.push((at, rest));
+                    }
+                }
+            }
+        }
+        for (hole, rest) in ends {
+            let Some(rest) = (if rest.is_empty() { Some("") } else { rest.strip_prefix(' ') }) else { continue };
+            for mut more in parses(rest, table, links) {
+                more.insert(0, Act { op: *op, hole: hole as u16 });
+                out.push(more);
+            }
+        }
+    }
+    out
+}
+
+/// 答えに使った手順（`answers` の `program`）を読み直し、中身を入れ替えた表での答えを添える（M2）。
+/// 手順の正しさを、`wtq_sql.py` で SQL と照らして調べるのに使う。
+pub fn replayed(list: &Path, answers: &Path, name: &str, size: usize, seed: u64, dump: &str) -> Result<(), String> {
+    let given = read(list)?;
+    let text = std::fs::read_to_string(answers).map_err(|e| format!("{}: {e}", answers.display()))?;
+    let lines: HashMap<String, Json> = text
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Json>(l).ok())
+        .filter_map(|d| Some((d["id"].as_str()?.to_string(), d)))
+        .collect();
+    let line = |(q, table): &(Question, Table)| {
+        let d = lines.get(&q.id).ok_or(format!("{}: 答えがありません", q.id))?;
+        let pred: Vec<String> =
+            d["pred"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect();
+        let mut line = json!({ "id": q.id, "combo": name, "size": size, "seed": seed });
+        line["correct"] = correct(&q.answer, &values(pred.iter().map(|s| Value::text(s)))).into();
+        let mut links = Links::new(&q.text, table, &Rarity::new([]));
+        let found = parses(d["program"].as_str().unwrap_or_default(), table, &mut links);
+        let links = links.rebind(table);
+        let own = |p: &Vec<Act>| replay(p, table, &links).and_then(|s| s.shown(table)).as_ref() == Some(&pred);
+        let program = found.into_iter().find(own);
+        if program.is_none() && !pred.is_empty() {
+            return Err(format!("{}: 手順を読み直せません：{}", q.id, d["program"]));
+        }
+        let chosen: Vec<(u32, Vec<Act>)> = program.into_iter().map(|p| (0, p)).collect();
+        let mut r = record(q, table, &links, None, &chosen, number(&q.id));
+        line["orders"] = r["orders"].take();
+        line["chosen"] = r["programs"].take();
+        Ok(line.to_string())
+    };
+    let lines: Vec<String> = given.par_iter().map(line).collect::<Result<_, String>>()?;
+    write(dump, &(lines.join("\n") + "\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 列の名前に括弧や「=」があっても、書き出した文字から元の手順に戻せる。
+    #[test]
+    fn 書き出した手順を読み直す() {
+        let table = Table::parse("Goals [a]=x\tTeam\n3\tParis\n5\tRome").unwrap();
+        let mut links = Links::new("did rome have 5 goals", &table, &Rarity::new([]));
+        let act = |op, hole| Act { op, hole };
+        let rome = links.values.iter().position(|v| v.1.phrase == ["rome"]).unwrap() as u16;
+        let count = vec![act(Op::All, 0), act(Op::Lit, 0), act(Op::AtLeast, 0), act(Op::Count, 0)];
+        for prog in [vec![act(Op::Of, rome), act(Op::Get, 0), act(Op::AsNumber, 0)], count] {
+            let text = show(&prog, &table, &links);
+            assert!(parses(&text, &table, &mut links).contains(&prog), "{text}");
+        }
+    }
 }

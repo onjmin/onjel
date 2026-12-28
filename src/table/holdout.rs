@@ -131,7 +131,7 @@ fn split(path: &str) -> Result<Split, String> {
 }
 
 /// 質問ごとに決まった入れ替え方をするための種
-fn number(id: &str) -> u64 {
+pub fn number(id: &str) -> u64 {
     id.bytes().filter(u8::is_ascii_digit).fold(0, |n, b| n * 10 + u64::from(b - b'0'))
 }
 
