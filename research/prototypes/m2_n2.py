@@ -6,21 +6,20 @@
 正解に着く候補が1つもない問題は、学ぶことに使えない（届く割合として数える）。
 
   python -I -X utf8 m2_n2.py pack DATA_DIR CANDS LIST OUT [--k K] [--blind]
-      LIST（m2_split.py の一覧）の候補を語に分け、公式の採点で正誤を付けて、1つにまとめる。GPU は使わない。
+      LIST（m2_split.py の一覧。「,」で並べられる）の候補を語に分け、公式の採点で正誤を付けて、1つにまとめる。GPU は使わない。
       --blind は、正誤を付けない（試験の問題）。
-  python -I -X utf8 m2_n2.py learn TRAIN HOLD OUT --n N --seed S [--size s|m|l] [--input words|bytes] ...
-      TRAIN の先頭 N 問で学ぶ。いつ止めるかは HOLD だけで決める。試験の問題は読まない。途中で止めても、続きから再開する。
-      出力：OUT.pt（最も良かった時点の重み）、OUT.hold.jsonl、OUT.summary.json
+  python -I -X utf8 m2_n2.py learn LIST PACK HOLD OUT --seed S [--size s|m|l] ...
+      PACK にまとめた候補のうち、LIST の問題で学ぶ。いつ止めるかは HOLD だけで決める。試験の問題は読まない。途中で止めても、
+      続きから再開する。出力：OUT.pt（最も良かった時点の重み）、OUT.hold.jsonl、OUT.summary.json
   python -I -X utf8 m2_n2.py answer TEST OUT
       学んだ網（OUT.pt）で TEST に答える。出力：OUT.test.jsonl、OUT.test.json。採点は m2_judge.py で行う。
 
-入力の形（--input）
-  words : 語に分ける（onjel の結び付け役と同じ読み方）。素子は1つの印。語彙は、学ぶ問題に3回以上出てくる語だけから作る。
-          ほかの語は、問題ごとに番号を振り直した名無しの印にする（同じ語は同じ印。番号は、学ぶたびに入れ替える）。
-          onjel が手がかりに使うもの（guide.rs の Scene）も、印に足して見せる：語の種類（年・整数など）、場所（質問・素子・列・値・
-          答え）、質問と手順の両方に出てくるか、質問の語で表と結び付くのに手順が使っていないか、列の値の種類（日付・数など）と位置、
-          値に一致した行の数、マス全体と一致したか。
-  bytes : 質問と手順の文字を、UTF-8 のバイトのまま読む（20.11 の試作と同じ）。
+網が読むもの
+  質問と手順は、語に分けて読む（onjel の結び付け役と同じ読み方）。素子は1つの印。語彙は、学ぶ問題に3回以上出てくる語だけから作る。
+  ほかの語は、問題ごとに番号を振り直した名無しの印にする（同じ語は同じ印。番号は、学ぶたびに入れ替える）。
+  onjel が手がかりに使うもの（guide.rs の Scene）も、印に足して見せる：語の種類（年・整数など）、場所（質問・素子・列・値・答え）、
+  質問と手順の両方に出てくるか、質問の語で表と結び付くのに手順が使っていないか、列の値の種類（日付・数など）と位置、
+  値に一致した行の数、マス全体と一致したか。
 """
 import argparse, collections, concurrent.futures, copy, functools, json, math, os, pickle, re, sys, time, unicodedata
 sys.dont_write_bytecode = True
@@ -125,10 +124,13 @@ def ready(data):
 
 
 def one(job):
-    """1問の候補を、印の並びにする。語の番号は、この問題の中での番号（後で全体の番号に直す）。"""
+    """1問の候補を、印の並びにする。印は、この問題に出てくる順の番号（x）と、番号ごとの中身（names。語は own の番号）で書く。"""
     import numpy as np
-    line, q, k, blind = job
-    cs, sheet = json.loads(line)['candidates'][:k], columns(q['table'])
+    path, start, length, q, k, blind = job
+    with open(path, 'rb') as f:
+        f.seek(start)
+        cs = json.loads(f.read(length))['candidates'][:k]
+    sheet = columns(q['table'])
     own, ask, known, pieces, shown, rows = {}, words(q['question']), {}, {}, {}, []
     word = lambda w: WORD + own.setdefault(w, len(own))
 
@@ -152,6 +154,7 @@ def one(job):
         if bare != column: head.append((TWO, COLUMN, 0, sort, 0, spot))
         return [(act, ACT, 0, sort, how, spot)] + head + [(word(w), VALUE, hit(w), sort, how, spot) for w in value]
 
+    asked = [word(w) for w in ask]
     for c in cs:
         text, answer = c['text'], tuple(c['answer'])
         row, at = [], 0
@@ -160,96 +163,95 @@ def one(job):
             at = m.end() + 1
             if m.group(0) not in pieces: pieces[m.group(0)] = piece(m)
             row += pieces[m.group(0)]
-        if at != len(text) + 1: raise ValueError(f'手順を読めません：{text}')
+        if at != len(text) + 1 or '\n' in text: raise ValueError(f'手順を読めません：{text}')
         if answer not in shown:
             n = len(answer)
             size = 0 if n == 1 else 1 if n == 2 else 2 if n == 3 else 3 if n < 6 else 4 if n < 11 else 5
             some = [w for a in answer[:3] for w in words(a)[:6]][:8]
-            shown[answer] = (len(shown), [(COUNT + size, ANSWER, 0, 0, 0, 0)] + [(word(w), ANSWER, hit(w), 0, 0, 0) for w in some])
+            shown[answer] = (len(shown), [(COUNT + size, ANSWER, 0, 0, 0, 0)] + [(word(w), ANSWER, int(hit(w) > 0), 0, 0, 0) for w in some])
         rows.append((row, *shown[answer]))
-    asked = [word(w) for w in ask]
     # 値や数として、表と結び付く質問の語
     linked = functools.reduce(int.__or__, (h for p in pieces.values() for _, place, h, *_ in p if place in (VALUE, LITERAL)), 0)
-    lines = []
-    for row, _, tail in rows:
+    size = np.array([len(asked) + 3 + len(r[0]) + len(r[2]) for r in rows], dtype=np.int32)
+    cube, gap = np.zeros((len(rows), size.max(initial=0), 6), dtype=np.int32), (SEP, 0, 0, 0, 0, 0)
+    for i, (row, _, tail) in enumerate(rows):
         seen = functools.reduce(int.__or__, (r[2] for r in row), 0)
-        head = [(t, ASK, 1 if seen >> i & 1 else 2 * (linked >> i & 1), 0, 0, 0) for i, t in enumerate(asked)]
-        flat = lambda part: [(t, p, int(h > 0), *more) for t, p, h, *more in part]
-        lines.append([(BOS, 0, 0, 0, 0, 0), *head, (SEP, 0, 0, 0, 0, 0), *flat(row), (SEP, 0, 0, 0, 0, 0), *flat(tail)])
+        cube[i, :size[i]] = [(BOS, 0, 0, 0, 0, 0), *((t, ASK, 1 if seen >> n & 1 else 2 * (linked >> n & 1), 0, 0, 0) for n, t in enumerate(asked)), gap,
+                             *((t, p, int(h > 0), *more) for t, p, h, *more in row), gap, *tail]
+    names, first, back = np.unique(cube[..., 0], return_index=True, return_inverse=True)
+    order = np.argsort(first)
+    rank = np.empty(len(order), dtype=np.uint16)
+    rank[order] = np.arange(len(order))
     answers = [list(a) for a in shown]
     ok = None
     if not blind:
         gold = E.to_value_list(q['answer'], q['canon'])
         good = [int(bool(a) and E.check_denotation(gold, E.to_value_list(a))) for a in answers]
         ok = np.array([good[r[1]] for r in rows], dtype=bool)
-    width = max(map(len, lines), default=0)
-    cube = np.zeros((len(lines), width, 6), dtype=np.int32)
-    for i, l in enumerate(lines): cube[i, :len(l)] = l
-    return {'id': q['id'], 'context': q['context'], 'question': q['question'], 'words': list(own), 'token': cube[..., 0], 'marks': cube[..., 1:].astype(np.uint8),
-            'size': np.array([len(l) for l in lines], dtype=np.int32), 'cut': np.array([len(asked) + 2 + len(r[0]) for r in rows], dtype=np.int32),
-            'answer': np.array([r[1] for r in rows], dtype=np.int32), 'answers': answers, 'texts': [c['text'] for c in cs],
-            'cost': np.array([c['cost'] for c in cs], dtype=np.float32), 'ok': ok}
+    heads = {t for p in pieces.values() for t, place, *_ in p if place == COLUMN and t >= WORD}
+    out = {'id': q['id'], 'context': q['context'], 'x': rank[back.reshape(cube.shape[:2])], 'marks': cube[..., 1:].astype(np.uint8), 'size': size,
+           'cut': np.array([len(asked) + 2 + len(r[0]) for r in rows], dtype=np.int32), 'answer': np.array([r[1] for r in rows], dtype=np.int32),
+           'answers': json.dumps(answers), 'texts': '\n'.join(c['text'] for c in cs), 'cost': np.array([c['cost'] for c in cs], dtype=np.float32), 'ok': ok}
+    return q['id'], pickle.dumps(out, protocol=5), names[order], list(own), sorted(set(asked)), sorted(heads)
 
 
 def pack(a):
-    asked = lines(a.list)
-    jobs = {}
-    with open(a.cands, encoding='utf-8') as f:
+    import numpy as np
+    asked = {i: q for path in a.list.split(',') for i, q in lines(path).items()}
+    jobs, start = {}, 0
+    with open(a.cands, 'rb') as f:
         for line in f:
-            i = line[line.rindex('"id":"') + 6:]
-            i = i[:i.index('"')]
-            if i in asked: jobs[i] = (line, asked[i], a.k, a.blind)
+            i = line[line.rindex(b'"id":"') + 6:]
+            i = i[:i.index(b'"')].decode()
+            if i in asked: jobs[i] = (os.path.abspath(a.cands), start, len(line), asked[i], a.k, a.blind)
+            start += len(line)
     missing = asked.keys() - jobs.keys()
     if missing: raise SystemExit(f'候補の無い問題が {len(missing)} 個（例 {sorted(missing)[:3]}）')
-    with concurrent.futures.ProcessPoolExecutor(a.workers, initializer=ready, initargs=(a.data,)) as pool:
-        items = list(pool.map(one, [jobs[i] for i in asked], chunksize=32))
-    import numpy as np
-    table = {}
-    for q in items:  # 問題ごとの語の番号を、全体の番号に直す
-        to = np.concatenate([np.arange(WORD), [WORD + table.setdefault(w, len(table)) for w in q.pop('words')]]).astype(np.int32)
-        q['token'] = to[q['token']]
-    with open(a.out, 'wb') as f: pickle.dump({'k': a.k, 'words': list(table), 'items': items}, f, protocol=5)
-    print(f'{len(items)}問、候補 {sum(len(q["cost"]) for q in items)}個、語 {len(table)}種')
+    table, index, start = {}, {}, 0
+    with concurrent.futures.ProcessPoolExecutor(a.workers, initializer=ready, initargs=(a.data,)) as pool, open(a.out, 'wb') as f:
+        for i, blob, names, own, asks, heads in pool.map(one, [jobs[i] for i in asked], chunksize=8):
+            to = np.concatenate([np.arange(WORD), [WORD + table.setdefault(w, len(table)) for w in own]]).astype(np.int32)
+            index[i] = (start, len(blob), to[names], to[asks], to[heads])  # 語の番号を、全体の番号に直す
+            f.write(blob)
+            start += len(blob)
+    with open(a.out + '.index', 'wb') as f: pickle.dump({'k': a.k, 'words': list(table), 'items': index}, f, protocol=5)
+    print(f'{len(index)}問、語 {len(table)}種、{start / 2 ** 20:.0f}MB')
 
 
-def unpack(path):
-    with open(path, 'rb') as f: d = pickle.load(f)
-    return d['items'], d['words'], d['k']
+def unpack(path, ids=None):
+    """まとめた候補のうち、ids の問題（なければすべて）を、その順に読む"""
+    with open(path + '.index', 'rb') as f: d = pickle.load(f)
+    items = []
+    with open(path, 'rb') as f:
+        for i in ids or d['items']:
+            start, length, names, asks, heads = d['items'][i]
+            f.seek(start)
+            items.append({**pickle.loads(f.read(length)), 'names': names, 'asks': asks, 'heads': heads})
+    return items, d['words'], d['k']
 
 
 # 印を網の番号に直す ------------------------------------------------------------
 def vocabulary(items, table, least):
     """学ぶ問題の質問に least 問以上、または手順の列の名前に least 枚以上の表で出てくる語"""
-    import numpy as np
     asked, headed = collections.Counter(), collections.defaultdict(set)
     for q in items:
-        if len(q['cost']): asked.update(set(q['token'][0][q['marks'][0, :, 0] == ASK].tolist()))
-        for t in np.unique(q['token'][q['marks'][..., 0] == COLUMN]).tolist(): headed[t].add(q['context'])
+        asked.update(q['asks'].tolist())
+        for t in q['heads'].tolist(): headed[t].add(q['context'])
     keep = {t for t, n in asked.items() if n >= least} | {t for t, c in headed.items() if len(c) >= least}
-    return sorted(table[t - WORD] for t in keep if t >= WORD)
+    return sorted(table[t - WORD] for t in keep)
 
 
 def encode(items, table, vocab, a):
-    """問題ごとに、網に渡す番号の表を作る。names は出てくる印、x はその番号、marks は印に足すもの。"""
+    """問題ごとに、出てくる印（names）を網の番号に直し、語の種類（kind）を付ける。知らない語は、出てきた順に名無しの番号にする。"""
     import numpy as np
-    if a.input == 'bytes':
-        for q in items:
-            ask = q['question'].encode('utf-8')[:192]
-            rows = [[1, *(3 + b for b in ask), 2, *(3 + b for b in t.encode('utf-8')[:192]), 259] for t in q['texts']]
-            q['x'] = np.zeros((len(rows), max(map(len, rows), default=0)), dtype=np.int32)
-            for i, r in enumerate(rows): q['x'][i, :len(r)] = r
-            q['len'], q['names'], q['marks'] = np.array([len(r) for r in rows], dtype=np.int32), np.arange(260), None
-        return
     at = {w: WORD + i for i, w in enumerate(vocab)}
     to = np.concatenate([np.arange(WORD), np.array([at.get(w, -1) for w in table], dtype=np.int64)])
     kinds = np.concatenate([np.zeros(WORD, dtype=np.uint8), np.array([kind(w) for w in table], dtype=np.uint8)])
     for q in items:
-        names, first, back = np.unique(q['token'], return_index=True, return_inverse=True)
-        q['marks'] = np.concatenate([kinds[q['token']][..., None], q['marks']], 2)
-        q['x'], q['len'] = back.reshape(q['token'].shape).astype(np.int32), q['size'] if a.answer else q['cut']
-        q['names'] = to[names]
-        rare = np.flatnonzero(q['names'] < 0)  # 知らない語は、この問題の中で、出てきた順に名無しの番号を振る
-        q['names'][rare[np.argsort(first[rare])]] = ANON + np.arange(len(rare)) % ANONS
+        q['len'], q['kind'], names = q['size'] if a.answer else q['cut'], kinds[q['names']], to[q['names']]
+        rare = np.flatnonzero(names < 0)
+        names[rare] = ANON + np.arange(len(rare)) % ANONS
+        q['names'] = names
 
 
 def anonymous(q, hide, rng):
@@ -261,7 +263,7 @@ def anonymous(q, hide, rng):
     return names
 
 
-def build(size, vocab, drop, words):
+def build(size, vocab, drop):
     import torch
     from torch import nn
     d, h, ne, nd = SIZES[size]
@@ -271,7 +273,7 @@ def build(size, vocab, drop, words):
             super().__init__()
             self.d = d
             self.emb = nn.Embedding(vocab, d, padding_idx=0)
-            self.marks = nn.ModuleList(nn.Embedding(n, d) for n in (MARKS if words else ()))
+            self.marks = nn.ModuleList(nn.Embedding(n, d) for n in MARKS)
             for e in (self.emb, *self.marks): nn.init.normal_(e.weight, std=d ** -0.5)
             layer = nn.TransformerEncoderLayer(d, h, 4 * d, drop, batch_first=True, norm_first=True)
             # 読む側だけの網なので、N1 の読む側と書く側の層を足した数にして、大きさをそろえる
@@ -287,10 +289,11 @@ def build(size, vocab, drop, words):
             e[:, 0::2], e[:, 1::2] = torch.sin(p * k), torch.cos(p * k)
             return e
 
-        def forward(self, x, marks, cost):
+        def forward(self, x, marks, cost, even=False):
+            """even は、長さのそろった束（余白を隠さなくてよいので速い）"""
             e = self.emb(x)
             for i, table in enumerate(self.marks): e = e + table(marks[..., i])
-            out = self.encoder(e * math.sqrt(self.d) + self.pos(x.shape[1], x.device), src_key_padding_mask=x == 0)
+            out = self.encoder(e * math.sqrt(self.d) + self.pos(x.shape[1], x.device), src_key_padding_mask=None if even else x == 0)
             return self.head(out[:, 0]).squeeze(-1).float() - self.alpha * cost * LN2
 
     return Net()
@@ -301,44 +304,34 @@ def collate(parts, dev):
     import numpy as np
     import torch
     n, width = sum(len(j) for _, j, _ in parts), max(int(q['len'][j].max()) for q, j, _ in parts)
-    x = np.zeros((n, width), dtype=np.int64)
-    marks = np.zeros((n, width, len(MARKS)), dtype=np.int32) if parts[0][0]['marks'] is not None else None
+    x, marks = np.zeros((n, width), dtype=np.int64), np.zeros((n, width, len(MARKS)), dtype=np.int32)
     at = 0
     for q, j, names in parts:
         w, e = min(width, q['x'].shape[1]), at + len(j)
-        x[at:e, :w] = names[q['x'][j, :w]]
+        some = q['x'][j, :w]
+        x[at:e, :w], marks[at:e, :w, 0], marks[at:e, :w, 1:] = names[some], q['kind'][some], q['marks'][j, :w]
         gone = np.arange(width)[None, :] >= q['len'][j][:, None]
-        x[at:e][gone] = 0
-        if marks is not None:
-            marks[at:e, :w] = q['marks'][j, :w]
-            marks[at:e][gone] = 0
+        x[at:e][gone], marks[at:e][gone] = 0, 0
         at = e
-    return torch.from_numpy(x).to(dev), None if marks is None else torch.from_numpy(marks).to(dev)
+    return torch.from_numpy(x).to(dev), torch.from_numpy(marks).to(dev)
 
 
 def bundles(items, budget, dev):
-    """点を付けるための束。長さの近い候補どうしをまとめ、GPU に置いておく。"""
+    """点を付けるための束。長さの同じ候補どうしをまとめ、GPU に置いておく。"""
     import numpy as np
     import torch
     size, cost = np.concatenate([q['len'] for q in items]), np.concatenate([q['cost'] for q in items])
     cuts = np.cumsum([0] + [len(q['cost']) for q in items])
-    gone = np.arange(size.max())[None, :] >= size[:, None]
-    x = np.zeros((cuts[-1], size.max()), dtype=np.int32)
-    marks = np.zeros((*x.shape, len(MARKS)), dtype=np.uint8) if items[0]['marks'] is not None else None
+    x = np.zeros((cuts[-1], size.max()), dtype=np.int16)
+    marks = np.zeros((*x.shape, len(MARKS)), dtype=np.uint8)
     for q, b, e in zip(items, cuts, cuts[1:]):
         w = min(x.shape[1], q['x'].shape[1])
-        x[b:e, :w] = q['names'][q['x'][:, :w]]
-        if marks is not None: marks[b:e, :w] = q['marks'][:, :w]
-    x[gone] = 0
-    if marks is not None: marks[gone] = 0
-    out, order, at = [], np.argsort(size, kind='stable'), 0
-    while at < len(order):
-        most = int(size[order[min(at + budget // int(size[order[at]]), len(order)) - 1]])  # この束の長さの上限
-        rows = order[at:at + max(1, budget // most)]
-        width = int(size[rows[-1]])
-        out.append((rows, torch.from_numpy(x[rows, :width]).to(dev), None if marks is None else torch.from_numpy(marks[rows, :width]).to(dev),
-                    torch.from_numpy(cost[rows]).to(dev)))
-        at += len(rows)
+        x[b:e, :w], marks[b:e, :w, 0], marks[b:e, :w, 1:] = q['names'][q['x'][:, :w]], q['kind'][q['x'][:, :w]], q['marks'][:, :w]
+    out = []
+    for n in np.unique(size).tolist():
+        same_size = np.flatnonzero(size == n)
+        for rows in np.split(same_size, range(budget // n, len(same_size), budget // n)):
+            out.append((rows, *(torch.from_numpy(v).to(dev) for v in (x[rows, :n], marks[rows, :n], cost[rows]))))
     return out, cuts
 
 
@@ -350,7 +343,7 @@ def scores(net, bundled):
     out = np.zeros(cuts[-1], dtype=np.float64)
     net.eval()
     with torch.no_grad(), torch.autocast('cuda', dtype=torch.bfloat16):
-        for rows, s in [(rows, net(x, None if marks is None else marks.int(), cost)) for rows, x, marks, cost in some]:
+        for rows, s in [(rows, net(x.int(), marks.int(), cost, True)) for rows, x, marks, cost in some]:
             out[rows] = s.cpu().numpy()
     net.train()
     return [out[b:e] for b, e in zip(cuts, cuts[1:])]
@@ -363,6 +356,11 @@ def choose(q, s):
     p = np.exp(s - s.max())
     mass = np.bincount(q['answer'], p)
     return int(np.where(q['answer'] == mass.argmax(), s, -np.inf).argmax())
+
+
+def told(q, j):
+    """選んだ候補の、答えと手順"""
+    return {'pred': None, 'program': None} if j is None else {'pred': json.loads(q['answers'])[q['answer'][j]], 'program': q['texts'].split('\n')[j]}
 
 
 def judge(items, all_scores):
@@ -389,16 +387,27 @@ def others():
     return (total - free - torch.cuda.memory_reserved()) / 2 ** 20 - 300
 
 
+def draw(some, k, cost, near, rng):
+    """some から k 個を、くじで取り出す。費用が1ビット安いごとに、2^near 倍選ばれやすい。返すのは、番号と、選ばれやすさを打ち消す重みの対数。"""
+    import numpy as np
+    if len(some) <= k: return some, np.zeros(len(some), dtype=np.float32)
+    ease = -near * LN2 * cost[some]
+    luck = ease + rng.gumbel(size=len(some))
+    order = np.argpartition(-luck, k)
+    taken = order[:k]
+    # 上位 k 個のくじ引きでは、k+1 番目の値より上に来る確率の逆数を重みにすると、足し合わせた値の見積もりが偏らない
+    return some[taken], -np.log(-np.expm1(-np.exp(ease[taken] - luck[order[k]]))).astype(np.float32)
+
+
 def slope(net, opt, batch, a, rng, dev):
     """1歩分の勾配をためる。返すのは、正解の候補に集まる確からしさの、負の対数の平均。"""
     import numpy as np
     import torch
     parts = []
     for q in batch:
-        ps, ns = np.flatnonzero(q['ok']), np.flatnonzero(~q['ok'])
-        ps = rng.permutation(ps)[:a.maxpos]
-        ns = rng.permutation(ns)[:a.sample - len(ps)]
-        parts.append((q, np.concatenate([ps, ns]), anonymous(q, a.hide, rng) if a.input == 'words' else q['names']))
+        ps, pw = draw(np.flatnonzero(q['ok']), a.maxpos, q['cost'], a.near, rng)
+        ns, nw = draw(np.flatnonzero(~q['ok']), a.sample - len(ps), q['cost'], a.near, rng)
+        parts.append((q, np.concatenate([ps, ns]), anonymous(q, a.hide, rng), np.concatenate([pw, nw]) * a.even))
     # 長さの近い問題どうしをまとめ、上限に収まる分ずつ勾配をためる（結果は、まとめて学ぶのと同じ）
     parts.sort(key=lambda p: p[0]['len'][p[1]].max())
     groups, cur, rows = [], [], 0
@@ -410,13 +419,13 @@ def slope(net, opt, batch, a, rng, dev):
     opt.zero_grad(set_to_none=True)
     total = torch.zeros((), device=dev)
     for g in groups:
-        x, marks = collate(g, dev)
-        cost = torch.from_numpy(np.concatenate([q['cost'][j] for q, j, _ in g])).to(dev)
-        who = torch.from_numpy(np.repeat(np.arange(len(g)), [len(j) for _, j, _ in g])).to(dev)
-        good = torch.from_numpy(np.concatenate([q['ok'][j] for q, j, _ in g])).to(dev)
+        x, marks = collate([p[:3] for p in g], dev)
+        cost = torch.from_numpy(np.concatenate([q['cost'][j] for q, j, *_ in g])).to(dev)
+        who = torch.from_numpy(np.repeat(np.arange(len(g)), [len(p[1]) for p in g])).to(dev)
+        good = torch.from_numpy(np.concatenate([q['ok'][j] for q, j, *_ in g])).to(dev)
         with torch.autocast('cuda', dtype=torch.bfloat16): score = net(x, marks, cost)
         full = torch.full((len(g), len(score)), float('-inf'), device=dev)
-        full[who, torch.arange(len(score), device=dev)] = score
+        full[who, torch.arange(len(score), device=dev)] = score + torch.from_numpy(np.concatenate([p[3] for p in g])).to(dev)
         loss = (torch.logsumexp(full, 1) - torch.logsumexp(full.masked_fill(~good[None, :], float('-inf')), 1)).sum() / len(batch)
         loss.backward()
         total += loss.detach()
@@ -431,17 +440,15 @@ def learn(a):
     started, cpu = time.time(), time.process_time()
     dev = torch.device('cuda')
     limit(a.gpu_mb)
-    items, table, k = unpack(a.train)
-    items = items[:a.n]
+    items, table, k = unpack(a.pack, list(lines(a.list)))
     hold, held, hk = unpack(a.hold)
-    if len(items) < a.n or k != hk: raise SystemExit('問題が足りないか、K が違います')
+    if k != hk: raise SystemExit('K が違います')
     if {q['context'] for q in items} & {q['context'] for q in hold}: raise SystemExit('学ぶ問題と HOLD に、同じ表があります')
-    vocab = vocabulary(items, table, a.least) if a.input == 'words' else []
+    vocab = vocabulary(items, table, a.least)
     encode(items, table, vocab, a); encode(hold, held, vocab, a)
     own = [q for q in items if q['ok'].any()]
-    reading = a.input == 'words'
     torch.manual_seed(a.seed)
-    net = build(a.size, WORD + len(vocab) if reading else 260, a.drop, reading).to(dev)
+    net = build(a.size, WORD + len(vocab), a.drop).to(dev)
     params = sum(p.numel() for p in net.parameters())
     calm = copy.deepcopy(net) if a.smooth else net  # 重みの移動平均。成績を見るのも、残すのも、こちら
     opt = torch.optim.AdamW(net.parameters(), lr=a.lr, weight_decay=a.decay, fused=True)
@@ -485,8 +492,8 @@ def learn(a):
                 s['bad'] += 1
             crowded = others() > a.others_mb
             if a.keep or crowded:
-                torch.save({'state': s, 'net': net.state_dict(), 'calm': calm.state_dict(), 'opt': opt.state_dict(), 'sched': sched.state_dict(), 'rng': rng.bit_generator.state,
-                            'cpu_rng': torch.get_rng_state(), 'gpu_rng': torch.cuda.get_rng_state()}, a.out + '.ckpt.new')
+                torch.save({'state': s, 'net': net.state_dict(), 'calm': calm.state_dict(), 'opt': opt.state_dict(), 'sched': sched.state_dict(),
+                            'rng': rng.bit_generator.state, 'cpu_rng': torch.get_rng_state(), 'gpu_rng': torch.cuda.get_rng_state()}, a.out + '.ckpt.new')
                 os.replace(a.out + '.ckpt.new', a.out + '.ckpt')
             if crowded:
                 print('ほかのプログラムが GPU を使い始めたので、いったん止めます', file=sys.stderr)
@@ -495,9 +502,9 @@ def learn(a):
     net.load_state_dict(s['best_net'])
     picks, right, rate, vloss = judge(hold, scores(net, bundled))
     with open(a.out + '.hold.jsonl', 'w', encoding='utf-8', newline='\n') as f:
-        for q, j in zip(hold, picks):
-            f.write(json.dumps({'id': q['id'], 'correct': right[q['id']], 'pred': q['answers'][q['answer'][j]], 'program': q['texts'][j]}, ensure_ascii=False) + '\n')
-    setup = {n: getattr(a, n) for n in ('size', 'input', 'answer', 'n', 'seed', 'lr', 'steps', 'every', 'patience', 'qbatch', 'sample', 'maxpos', 'drop', 'hide', 'smooth', 'decay', 'least')}
+        for q, j in zip(hold, picks): f.write(json.dumps({'id': q['id'], 'correct': right[q['id']], **told(q, j)}, ensure_ascii=False) + '\n')
+    setup = {n: getattr(a, n) for n in ('size', 'answer', 'seed', 'lr', 'steps', 'every', 'patience', 'qbatch', 'sample', 'maxpos', 'near', 'even', 'drop', 'hide', 'smooth', 'decay', 'least')}
+    setup['n'] = len(items)
     torch.save({'net': s['best_net'], 'vocab': vocab, 'setup': setup, 'k': k}, a.out + '.pt')
     summary = {**setup, 'k': k, 'params': params, 'vocab': len(vocab), 'learnable': len(own), 'hold': round(rate[0], 2), 'hold_half_width_95': round(rate[1], 2),
                'hold_loss': round(vloss, 4), 'best_step': s['best_step'], 'steps_done': s['step'], 'alpha': round(net.alpha.item(), 3), 'curve': s['curve'],
@@ -518,19 +525,16 @@ def answer(a):
     items, table, k = unpack(a.test)
     if k != c['k']: raise SystemExit('K が違います')
     own = argparse.Namespace(**c['setup'])
-    reading = own.input == 'words'
     started, cpu = time.time(), time.process_time()
     encode(items, table, c['vocab'], own)
-    net = build(own.size, WORD + len(c['vocab']) if reading else 260, own.drop, reading).to(dev)
+    net = build(own.size, WORD + len(c['vocab']), own.drop).to(dev)
     net.load_state_dict(c['net'])
     bundled = bundles(items, a.budget, dev)
     torch.cuda.synchronize(); solving = time.time()
     all_scores = scores(net, bundled)
     solving = time.time() - solving
     with open(a.out + '.test.jsonl', 'w', encoding='utf-8', newline='\n') as f:
-        for q, s in zip(items, all_scores):
-            j = choose(q, s)
-            f.write(json.dumps({'id': q['id'], 'pred': None if j is None else q['answers'][q['answer'][j]], 'program': None if j is None else q['texts'][j]}, ensure_ascii=False) + '\n')
+        for q, s in zip(items, all_scores): f.write(json.dumps({'id': q['id'], **told(q, choose(q, s))}, ensure_ascii=False) + '\n')
     each = 1000 / len(items)
     out = {'questions': len(items), 'net_ms': round(solving * each, 3), 'answer_ms': round((time.time() - started) * each, 3),
            'cpu_ms': round((time.process_time() - cpu) * each, 3), 'peak_gpu_mb': round(torch.cuda.max_memory_reserved() / 2 ** 20)}
@@ -543,20 +547,20 @@ def main():
     sub = ap.add_subparsers(dest='do', required=True)
     p = sub.add_parser('pack')
     for n in ('data', 'cands', 'list', 'out'): p.add_argument(n)
-    p.add_argument('--k', type=int, default=256, help='経験なしの順の上位 K 個の候補だけを使う（20.10 の3）')
+    p.add_argument('--k', type=int, default=1024, help='経験なしの順の上位 K 個の候補だけを使う（20.10 の3）')
     p.add_argument('--blind', action='store_true')
     p.add_argument('--workers', type=int, default=6)
     p = sub.add_parser('learn')
-    for n in ('train', 'hold', 'out'): p.add_argument(n)
-    p.add_argument('--n', type=int, required=True)
+    for n in ('list', 'pack', 'hold', 'out'): p.add_argument(n)
     p.add_argument('--seed', type=int, default=1)
     p.add_argument('--size', choices=sorted(SIZES), default='s')
-    p.add_argument('--input', choices=('words', 'bytes'), default='words')
     p.add_argument('--answer', type=int, default=1, help='手順の答えも読むか')
     p.add_argument('--least', type=int, default=3, help='語彙に入れる語の、出てくる回数の下限')
     p.add_argument('--qbatch', type=int, default=16, help='1歩で見る問題の数')
     p.add_argument('--sample', type=int, default=32, help='1問から1歩で見る候補の数（正解の候補を含む）')
     p.add_argument('--maxpos', type=int, default=8, help='そのうち正解に着く候補の上限')
+    p.add_argument('--near', type=float, default=0.0, help='費用の安い候補を、どれだけ選びやすくするか（0 なら、どれも同じ。1 なら、経験なしの順の確からしさどおり）')
+    p.add_argument('--even', type=int, default=1, help='取り出さなかった候補の分を、重みで補うか')
     p.add_argument('--steps', type=int, default=4000)
     p.add_argument('--every', type=int, default=250)
     p.add_argument('--patience', type=int, default=6)

@@ -695,6 +695,12 @@ impl Trace {
         self.stops.iter().filter_map(one).take(limit).collect()
     }
 
+    /// 答えになる手順を、安い順に `limit` 個まで。[`Trace::listed`] と違い、同じ状態に着く別の手順も、それぞれ挙げる。
+    pub fn spelled(&self, table: &Table, limit: usize) -> Vec<(u32, Vec<Act>)> {
+        let ends = self.stops.iter().filter(|s| self.nodes[s.1 as usize].state.shown(table).is_some());
+        self.paths(ends.map(|s| (self.work, s.0, s.1)).collect(), limit)
+    }
+
     /// 答えとして選んだものを出す、最もありそうな手順
     pub fn chosen(&self, table: &Table) -> Option<Vec<Act>> {
         let best = self.best(table)?;

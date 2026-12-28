@@ -38,6 +38,7 @@ onjel — 例で意図を伝えると手順を見つけ、使うほど語彙が�
   --versions 場所  評価の版のフォルダ（versions で使う。作り方は wtq_versions.py）
   --learn 一覧     学ぶ問題の JSONL（train で使う。作り方は m2_split.py）。study と talk-teach では、学ぶ対話（talk_split.py、talk_teach.py）
   --questions 一覧 測る問題の JSONL（train で使う）。candidates では、候補を書き出す問題（「,」で区切って並べられる）
+  --ways 数        candidates で、同じ状態に着く別の手順も1つずつ数えて、この数まで書き出す
   --answers 名前=ファイル  手順を調べる答えの JSONL（replay で使う。名前は、どの系の答えか）
   --dump ファイル  reach・dev・topics・holdout・talk-teach の結果を書き出す
   --lent コマンド  雑談で、小さな LLM を言葉の出し入れに借りる（research/prototypes/talk_words.py を動かすコマンド）
@@ -73,6 +74,10 @@ fn start() -> Result<(), String> {
     let versions = option(&mut args, "--versions")?.unwrap_or("data/m1".into());
     let learned = option(&mut args, "--learn")?;
     let questions = option(&mut args, "--questions")?;
+    let ways = match option(&mut args, "--ways")? {
+        Some(n) => Some(n.parse().map_err(|_| "--ways は正の整数にしてください")?),
+        None => None,
+    };
     let answers = option(&mut args, "--answers")?;
     let dump = option(&mut args, "--dump")?;
     let lent = option(&mut args, "--lent")?;
@@ -172,7 +177,7 @@ fn start() -> Result<(), String> {
                 "candidates" => {
                     let questions = questions.ok_or("--questions で問題の一覧を指定してください")?;
                     let dump = dump.ok_or("--dump で書き出し先を指定してください")?;
-                    table::versions::candidates(&questions, learned.as_deref(), &setup.config, &dump)?
+                    table::versions::candidates(&questions, learned.as_deref(), ways, &setup.config, &dump)?
                 }
                 "replay" => {
                     let (questions, answers) = (need(&questions, "--questions")?, need(&answers, "--answers")?);

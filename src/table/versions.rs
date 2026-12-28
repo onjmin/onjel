@@ -156,8 +156,15 @@ const MOST: usize = 1024;
 /// 経験なしの順に並べた手順の候補を書き出す（M2 の網 N2 に渡す）。正解は見ない。
 ///
 /// 素子の実行回数は答えるときと同じ。途中では止めず、使い切るまで探す。`learned` を渡すと、結び付けで
-/// 語を軽く見る度合い（よくある語かどうか）だけを、その質問文から決める。
-pub fn candidates(lists: &str, learned: Option<&str>, config: &Config, dump: &str) -> Result<(), String> {
+/// 語を軽く見る度合い（よくある語かどうか）だけを、その質問文から決める。`ways` を渡すと、同じ状態に着く
+/// 別の手順も1つずつ数えて、その数まで書き出す。渡さなければ、状態ごとに最も安い手順だけにする。
+pub fn candidates(
+    lists: &str,
+    learned: Option<&str>,
+    ways: Option<usize>,
+    config: &Config,
+    dump: &str,
+) -> Result<(), String> {
     let texts = learned.map_or(Ok(vec![]), |l| read(Path::new(l)))?;
     let rarity = Rarity::new(texts.iter().map(|g| g.0.text.as_str()));
     let version = Version { rarity, ..Version::blank() };
@@ -172,14 +179,20 @@ pub fn candidates(lists: &str, learned: Option<&str>, config: &Config, dump: &st
             let line = |(q, table): &(Question, Table)| {
                 let scene = Scene::new(&q.text, &[], table, &version.rarity);
                 let trace = Guide::new(&version.model, &scene).search(limit, false);
-                let one = |(cost, program, shown): (u32, Vec<Act>, Vec<String>)| {
-                    if replay(&program, table, &scene.links).and_then(|s| s.shown(table)).as_ref() != Some(&shown) {
+                let run = |program: &[Act]| replay(program, table, &scene.links).and_then(|s| s.shown(table));
+                let one = |(cost, program, shown): (u32, Vec<Act>, Option<Vec<String>>)| {
+                    let own = run(&program);
+                    if own.is_none() || shown.is_some_and(|s| own != Some(s)) {
                         return Err(format!("{}: 手順を実行し直すと、答えが違います", q.id));
                     }
                     let text = show(&program, table, &scene.links);
-                    Ok(json!({ "cost": f64::from(cost) / 256.0, "text": text, "answer": shown }))
+                    Ok(json!({ "cost": f64::from(cost) / 256.0, "text": text, "answer": own }))
                 };
-                let found: Vec<Json> = trace.listed(table, MOST).into_iter().map(one).collect::<Result<_, _>>()?;
+                let found: Vec<_> = match ways {
+                    Some(n) => trace.spelled(table, n).into_iter().map(|(c, p)| (c, p, None)).collect(),
+                    None => trace.listed(table, MOST).into_iter().map(|(c, p, s)| (c, p, Some(s))).collect(),
+                };
+                let found: Vec<Json> = found.into_iter().map(one).collect::<Result<_, _>>()?;
                 Ok(json!({ "id": q.id, "context": q.context, "work": trace.work, "candidates": found }).to_string())
             };
             let lines: Vec<String> = some.par_iter().map(line).collect::<Result<_, String>>()?;
