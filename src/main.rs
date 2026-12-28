@@ -39,6 +39,7 @@ onjel — 例で意図を伝えると手順を見つけ、使うほど語彙が�
   --learn 一覧     学ぶ問題の JSONL（train で使う。作り方は m2_split.py）。study と talk-teach では、学ぶ対話（talk_split.py、talk_teach.py）
   --questions 一覧 測る問題の JSONL（train で使う）。candidates では、候補を書き出す問題（「,」で区切って並べられる）
   --dump ファイル  reach・dev・topics・holdout・talk-teach の結果を書き出す
+  --lent コマンド  雑談で、小さな LLM を言葉の出し入れに借りる（research/prototypes/talk_words.py を動かすコマンド）
   --set 名前=値,…  tune・dev・topics・holdout の学び方を変える（rounds、rate、tasks など）";
 
 fn main() {
@@ -72,22 +73,32 @@ fn start() -> Result<(), String> {
     let learned = option(&mut args, "--learn")?;
     let questions = option(&mut args, "--questions")?;
     let dump = option(&mut args, "--dump")?;
+    let lent = option(&mut args, "--lent")?;
     let set = option(&mut args, "--set")?.unwrap_or_default();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let (voice, corrections) = (Path::new(&dir).join("talk.bin"), Path::new(&dir).join("talk_lessons.jsonl"));
     let need = |x: &Option<String>, name: &str| x.clone().ok_or(format!("{name} でファイルを指定してください"));
     match args.as_slice() {
         ["study"] => return talk::trial::study(Path::new(&need(&learned, "--learn")?), &set, &voice),
-        ["talk"] => return small_talk(&voice, &corrections),
+        ["talk"] => return small_talk(&voice, &corrections, lent.as_deref()),
         ["experiment", "talk-say"] => {
-            return talk::trial::say(&voice, Path::new(&need(&questions, "--questions")?), &set, &corrections);
+            let questions = need(&questions, "--questions")?;
+            return talk::trial::say(
+                &voice,
+                Path::new(&questions),
+                &set,
+                &corrections,
+                lent.as_deref(),
+                dump.as_deref(),
+            );
         }
         ["experiment", "talk-weigh"] => {
-            return talk::trial::weigh(&voice, Path::new(&need(&questions, "--questions")?));
+            return talk::trial::weigh(&voice, Path::new(&need(&questions, "--questions")?), lent.as_deref());
         }
         ["experiment", "talk-teach"] => {
             let (learned, questions) = (need(&learned, "--learn")?, need(&questions, "--questions")?);
-            return talk::trial::teach(Path::new(&learned), Path::new(&questions), &set, dump.as_deref());
+            let (learned, questions) = (Path::new(&learned), Path::new(&questions));
+            return talk::trial::teach(learned, questions, &set, dump.as_deref(), lent.as_deref());
         }
         _ => {}
     }
@@ -206,9 +217,9 @@ fn ask() -> Result<Option<String>, String> {
 }
 
 /// 端末で雑談する。空の行で終わる
-fn small_talk(voice: &Path, corrections: &Path) -> Result<(), String> {
-    let voice =
-        talk::trial::load(voice).map_err(|e| format!("{e}\n先に onjel study で、対話の記録から学ばせてください"))?;
+fn small_talk(voice: &Path, corrections: &Path, lent: Option<&str>) -> Result<(), String> {
+    let voice = talk::trial::load(voice, lent)
+        .map_err(|e| format!("{e}\n先に onjel study で、対話の記録から学ばせてください"))?;
     let mut taught = Taught::new(&voice, talk::chat::lessons(corrections)?);
     let mut chat = Chat::default();
     println!(

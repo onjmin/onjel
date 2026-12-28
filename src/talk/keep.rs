@@ -1,14 +1,16 @@
 //! 学んだものを1つのファイルに書き出し、読み戻す。人に直されたことは、読んで直せるように、別のテキストのファイルに置く
-//! （[`super::chat::Taught`]）。
+//! （[`super::chat::Taught`]）。借りた LLM の読みを直す対応も、別のファイルにする。
 
 use super::lines::Line;
 use super::net::Net;
+use super::sense::{Judge, Sense};
 use super::text::Words;
 use super::voice::{View, Voice};
 use super::weigh::Weigh;
 use serde::{Deserialize, Serialize};
 
-const MARK: &[u8] = b"onjel-talk-2\n";
+const MARK: &[u8] = b"onjel-talk-3\n";
+const LENT: &[u8] = b"onjel-lent-2\n";
 
 #[derive(Serialize, Deserialize)]
 struct Head {
@@ -41,6 +43,45 @@ impl<'a> Reader<'a> {
         let n = u64::from_le_bytes(self.take(8)?.try_into().unwrap()) as usize;
         Ok(self.take(n.saturating_mul(N))?.chunks_exact(N).map(|b| make(b.try_into().unwrap())).collect())
     }
+}
+
+fn sum(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3))
+}
+
+/// 借りた LLM の読みを直す対応、記録の場面を読ませて直した向き、合い具合を見る目。`of` は、もとになった、学んだもののファイルの中身
+pub fn lent_bytes(sense: &Sense, felt: &[Vec<f32>], judge: &Judge, of: &[u8]) -> Vec<u8> {
+    let mut out = LENT.to_vec();
+    put(&mut out, [sum(of).to_le_bytes()].into_iter());
+    for t in [vec![sense.mean.as_slice()], vec![&sense.rate], sense.map.iter().map(Vec::as_slice).collect()]
+        .into_iter()
+        .chain([felt.iter().map(Vec::as_slice).collect(), vec![judge.weight.as_slice()]])
+    {
+        put(&mut out, t.concat().iter().map(|x| x.to_le_bytes()));
+    }
+    out
+}
+
+/// 読みを直す対応と、記録の場面の向きと、合い具合を見る目
+pub type Kept = (Sense, Vec<Vec<f32>>, Judge);
+
+/// 読み戻す。別のものから作ったファイルなら、なし
+pub fn lent_from(bytes: &[u8], of: &[u8], wide: usize) -> Result<Option<Kept>, String> {
+    let mut r = Reader(bytes.strip_prefix(LENT).ok_or("借りた LLM の読み方のファイルではないか、古い形です")?);
+    if r.many(u64::from_le_bytes)? != [sum(of)] {
+        return Ok(None);
+    }
+    let (mean, rate) = (r.many(f32::from_le_bytes)?, r.many(f32::from_le_bytes)?);
+    let (map, felt) = (r.many(f32::from_le_bytes)?, r.many(f32::from_le_bytes)?);
+    let weight = r.many(f32::from_le_bytes)?;
+    // 見分ける目は、まだ学んでいないこともある
+    let judged = weight.is_empty() || weight.len() == mean.len();
+    let whole = judged && rate.len() == mean.len() && map.len() == mean.len() * wide;
+    if !whole || felt.len() % wide != 0 {
+        return Err("借りた LLM の読み方のファイルの、中身が揃っていません".into());
+    }
+    let rows = |t: Vec<f32>| t.chunks_exact(wide).map(<[f32]>::to_vec).collect();
+    Ok(Some((Sense { mean, rate, map: rows(map) }, rows(felt), Judge { weight })))
 }
 
 impl Voice {
@@ -107,6 +148,24 @@ impl Voice {
             echo: echo.into_iter().zip(rates).collect(),
         };
         let net = Net { wide: head.wide, rows, ask, say, gate };
-        Ok(Voice::ready(net, words, head.lines, head.own, head.names, head.views, Weigh::default()))
+        Ok(Voice::ready(net, words, head.lines, head.own, head.names, head.views, Weigh::default(), None))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_kept_reading_comes_back_only_for_the_same_voice() {
+        let sense = Sense { mean: vec![1.0, 2.0], rate: vec![0.5, 0.25], map: vec![vec![1.0; 3], vec![2.0; 3]] };
+        let (felt, judge) = (vec![vec![0.5; 3]; 4], Judge { weight: vec![3.0, -1.0] });
+        let bytes = lent_bytes(&sense, &felt, &judge, b"voice");
+        assert_eq!(lent_from(&bytes, b"voice", 3).unwrap(), Some((sense.clone(), felt.clone(), judge)));
+        assert_eq!(lent_from(&bytes, b"another", 3).unwrap(), None);
+        assert!(lent_from(&bytes[..40], b"voice", 3).is_err());
+        // 選ぶ目を学ぶ前でも、読み方は残せる
+        let blind = lent_bytes(&sense, &felt, &Judge::default(), b"voice");
+        assert_eq!(lent_from(&blind, b"voice", 3).unwrap(), Some((sense, felt, Judge::default())));
     }
 }

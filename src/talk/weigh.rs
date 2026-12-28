@@ -1,7 +1,7 @@
 //! 文を選ぶときの、点の重み。手では決めず、開発用の対話で人が実際に言った文が、いちばん選ばれやすくなる値を求める。
 
 use super::text::{asks, bare, dig, sentences};
-use super::voice::Voice;
+use super::voice::{Voice, ask};
 use rayon::prelude::*;
 use std::collections::HashMap;
 
@@ -17,12 +17,14 @@ pub struct Weigh {
     /// 教わった返し方を使う場面の広さ。記録の場面のうち、規則の点が上からこの割合に入るほど当てはまるときに使う。
     /// 広げると、似た場面でも使えるようになるが、余計な場面でも使ってしまう（開発用の問題で測って決めた）
     pub share: f32,
+    /// 教わった返し方を使うかを決めるときの、見ることの重さ。印の点、教わった文の呼ばれやすさ、教わった場面との近さ
+    pub rule: [f32; 3],
 }
 
 impl Default for Weigh {
     fn default() -> Self {
         // `looks` は `onjel experiment talk-weigh` で求めた。`more` は、返事を読んで決めた
-        Weigh { looks: [1.14, 0.86, 0.48, 0.71, 0.35, 0.45, 0.41, 0.44], more: 3.4, share: 0.01 }
+        Weigh { looks: [1.14, 0.86, 0.48, 0.71, 0.35, 0.45, 0.41, 0.44], more: 3.4, share: 0.01, rule: [0.4, 2.0, 1.0] }
     }
 }
 
@@ -117,6 +119,12 @@ pub fn fit(voice: &Voice, some: &[(Vec<String>, String)]) -> Fit<LOOKS> {
         };
         (0..all.len().min(2)).filter_map(choice).collect::<Vec<Choice<LOOKS>>>()
     };
+    let own = |(before, real): &(Vec<String>, String)| {
+        let all = sentences(real);
+        let used = (0..all.len().min(2)).filter(|k| find(before, &all[*k]).is_some());
+        used.map(|k| ask(before, &all[..k])).collect::<Vec<_>>()
+    };
+    voice.ahead(&some.iter().flat_map(own).collect::<Vec<_>>());
     let lines: Vec<Choice<LOOKS>> = some.par_iter().flat_map_iter(choices).collect();
     climb(&lines)
 }

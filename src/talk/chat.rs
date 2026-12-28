@@ -1,10 +1,11 @@
 //! 雑談の相手をする。これまでのやり取りを覚え、直されたら、次から似た場面でもそう返す。
 
 use super::decide::{Rule, Scene};
+use super::lent::{Job, Trial};
 use super::lines::{fill, shown};
 use super::net::dot;
 use super::text::{bare, dig, join, sentences};
-use super::voice::Voice;
+use super::voice::{Voice, ask};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -18,6 +19,21 @@ const SHORT: usize = 6;
 /// 呼ばれ方がこれ以上似ている文は、同じことを言っているとみなす。「大変ですね」と「つらいですね」は0.90、
 /// 「頑張ってください」と「お大事にしてください」は0.82だった
 const ALIKE: f32 = 0.85;
+
+// ここから下は、小さな LLM を借りたときの決め方。どれも、開発用の場面の返事を、作り方を伏せて読んで決めた
+
+/// 教わった文を必ず使う線と、教わった返し方を案に入れる線。規則の点が、使う線をこれだけ越えたとき
+const SURE: f32 = 1.5;
+const NEARLY: f32 = -0.5;
+/// 教わった文をほかの案と比べるときに、合い具合に足す点
+const FAVOR: f32 = 0.2;
+/// 案に入れる、教わった返し方と、ふだんの決め方での返し方の数の上限
+const TAUGHT: usize = 2;
+const WAYS: usize = 5;
+/// そのうち、1文目を決めて続きだけを書かせる数
+const AFTERS: usize = 3;
+/// LLM に見せる、直前までの発言の数
+const HEARD: usize = 5;
 
 /// 人が直した例。`before` は直前までの発言、`say` は言うべきだったこと
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -70,7 +86,7 @@ impl Taught {
             voice.views.iter().zip(&voice.seen).filter(|v| v.0.own.is_empty()).map(|v| v.1).collect();
         let habit = |own: Vec<usize>| {
             let some: Vec<(&Scene, &Vec<f32>)> = own.iter().map(|j| (&scenes[*j], &leans[*j])).collect();
-            let rule = Rule::new(&voice.form, &some, &voice.seen);
+            let rule = Rule::new(&voice.form, &some, &voice.seen, voice.weigh.rule);
             let mut scores: Vec<f32> = starts.par_iter().map(|s| rule.score(s)).collect();
             scores.sort_by(|a, b| b.total_cmp(a));
             let least = scores[((scores.len() as f32 * voice.weigh.share) as usize).min(scores.len() - 1)];
@@ -81,16 +97,28 @@ impl Taught {
         Taught { lessons, habits }
     }
 
-    /// その場面で使う規則。教わったときと同じことを言われたら必ず使い、ほかでは、いちばん強く当てはまるものを使う
-    pub fn find(&self, scene: &Scene, said: &str) -> Option<usize> {
+    /// その場面に当てはまる規則と、線をどのくらい越えているかを、強い順に。教わったときと同じことを言われたら、その規則だけ
+    pub fn over(&self, scene: &Scene, said: &str) -> Vec<(usize, f32)> {
         let said = bare(said);
         let same = |l: &Lesson| l.before.last().is_some_and(|s| bare(s) == said);
         if let Some(i) = self.lessons.iter().rposition(same) {
-            return self.habits.iter().position(|h| h.lessons.contains(&i));
+            return self
+                .habits
+                .iter()
+                .position(|h| h.lessons.contains(&i))
+                .map(|h| (h, f32::INFINITY))
+                .into_iter()
+                .collect();
         }
         let over = |h: &Habit| h.rule.score(scene) - h.least;
-        let all = (0..self.habits.len()).map(|i| (i, over(&self.habits[i]))).filter(|x| x.1 >= 0.0);
-        all.max_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0)
+        let mut all: Vec<(usize, f32)> = self.habits.iter().map(over).enumerate().collect();
+        all.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        all
+    }
+
+    /// その場面で使う規則。いちばん強く当てはまるもの
+    pub fn find(&self, scene: &Scene, said: &str) -> Option<usize> {
+        self.over(scene, said).first().filter(|x| x.1 >= 0.0).map(|x| x.0)
     }
 
     /// 教わった返事のうち、この場面にいちばん合うもの。相手の言葉を使った返事は、いまの相手の言葉に入れ替える。
@@ -128,8 +156,93 @@ pub struct Reply {
     pub acts: Vec<usize>,
 }
 
+/// onjel が決めた返し方
+#[derive(Clone, Debug)]
+pub struct Plan {
+    pub how: How,
+    /// もとになった規則の番号か、ふだんの決め方での、文ごとの返し方
+    pub habit: Option<usize>,
+    pub acts: Vec<usize>,
+    /// 合い具合に足す点
+    pub favor: f32,
+}
+
+#[derive(Clone, Debug)]
+pub enum How {
+    /// 決まった文を、そのまま言う
+    Say(String),
+    /// 決めた返し方を、LLM が文にする
+    Write(Job),
+}
+
+/// 借りた LLM に文にさせる、返し方の案。教わったことがはっきり当てはまるなら、その文だけ
+pub fn plans(voice: &Voice, taught: &Taught, before: &[String], told: &HashSet<String>) -> Vec<Plan> {
+    let scene = voice.read(before, &[]);
+    let last = before.last().map_or("", String::as_str);
+    let heard = before[before.len().saturating_sub(HEARD)..].to_vec();
+    let mut out = vec![];
+    for (k, (h, over)) in taught.over(&scene, last).into_iter().filter(|x| x.1 >= NEARLY).take(TAUGHT).enumerate() {
+        let Some(text) = taught.say(voice, h, &scene, last, told) else { continue };
+        let plan = |how, favor| Plan { how, habit: Some(h), acts: vec![], favor };
+        let same = plan(How::Say(text.clone()), FAVOR);
+        if k == 0 && over >= SURE {
+            return vec![same];
+        }
+        out.extend((k == 0 && over >= 0.0).then_some(same));
+        out.push(plan(How::Write(Job::Like(heard.clone(), vec![vec![text]])), 0.0));
+    }
+    let plan = |how, acts| Plan { how, habit: None, acts, favor: 0.0 };
+    for (k, way) in voice.ways(before, told, WAYS).into_iter().enumerate() {
+        let acts: Vec<usize> = way.iter().map(|s| s.act).collect();
+        if k < AFTERS {
+            let first = way[0].best.text.clone();
+            out.push(plan(How::Write(Job::After(heard.clone(), first)), acts[..1].to_vec()));
+        }
+        let says = way.into_iter().map(|s| s.says).collect();
+        out.push(plan(How::Write(Job::Like(heard.clone(), says)), acts));
+    }
+    let stock = voice.reply(before, told);
+    let text = join(stock.iter().map(|i| i.text.as_str()));
+    out.extend((!stock.is_empty()).then(|| plan(How::Say(text), stock.iter().map(|i| voice.own[i.line]).collect())));
+    out
+}
+
+/// 案を文にする。もう言ったことと、書けなかったものは除く
+pub fn texts(voice: &Voice, plans: &[Plan], told: &HashSet<String>) -> Option<Vec<(usize, String)>> {
+    let jobs: Vec<Job> =
+        plans.iter().filter_map(|p| if let How::Write(j) = &p.how { Some(j.clone()) } else { None }).collect();
+    let mut wrote = voice.write(&jobs)?.into_iter();
+    let text = |p: &Plan| match &p.how {
+        How::Say(s) => s.clone(),
+        How::Write(_) => wrote.next().unwrap(),
+    };
+    let all: Vec<String> = plans.iter().map(text).collect();
+    Some(all.into_iter().enumerate().filter(|(_, s)| !s.is_empty() && !told.contains(&bare(s))).collect())
+}
+
+/// 文にした案の、合い具合を測る頼み
+pub fn trial(before: &[String], texts: &[(usize, String)]) -> Trial {
+    (ask(before, &[]).0, texts.iter().map(|x| x.1.clone()).collect())
+}
+
+/// 小さな LLM を借りているときの返事。返し方の案をいくつか決め、文にさせてから、いちばん合うものを選ぶ
+fn worded(voice: &Voice, taught: &Taught, before: &[String], told: &HashSet<String>) -> Option<Reply> {
+    voice.loan.as_ref()?;
+    let plans = plans(voice, taught, before, told);
+    let texts = texts(voice, &plans, told)?;
+    let fits = voice.fits(&[trial(before, &texts)])?.swap_remove(0);
+    let score = |(i, f): (&(usize, String), f32)| f + plans[i.0].favor;
+    let points: Vec<f32> = texts.iter().zip(fits).map(score).collect();
+    let best = (0..points.len()).max_by(|a, b| points[*a].total_cmp(&points[*b]).then(b.cmp(a)))?;
+    let (i, text) = &texts[best];
+    Some(Reply { text: text.clone(), habit: plans[*i].habit, acts: plans[*i].acts.clone() })
+}
+
 /// 直されたことを使って返事をする
 pub fn reply(voice: &Voice, taught: &Taught, before: &[String], told: &HashSet<String>) -> Reply {
+    if let Some(reply) = worded(voice, taught, before, told) {
+        return reply;
+    }
     let scene = voice.read(before, &[]);
     let last = before.last().map_or("", String::as_str);
     if let Some(h) = taught.find(&scene, last) {
@@ -300,6 +413,28 @@ mod tests {
         assert!(new.habits[0].rule.key()[0].1 > 0.0);
         // 例を消して作り直すと、元に戻る
         assert_eq!(say(&Taught::new(&v, vec![]), "頭が痛いです"), say(&plain, "頭が痛いです"));
+    }
+
+    #[test]
+    fn plans_come_from_what_was_taught_and_what_people_said() {
+        let (mut v, none) = (voice(), HashSet::new());
+        v.weigh.share = 0.2;
+        let taught =
+            Taught::new(&v, vec![Lesson { before: own("頭が痛いです"), say: "無理しないでくださいね。".into() }]);
+        // 教わったときと同じことを言われたら、教わった文だけ
+        let same = plans(&v, &taught, &own("頭が痛いです"), &none);
+        assert!(
+            matches!(&same[..], [Plan { how: How::Say(s), habit: Some(0), .. }] if s == "無理しないでくださいね。")
+        );
+        // ふだんは、何人もが使った文から、続きを書く案、見本に沿って書く案、そのまま言う案を出す
+        let all = plans(&v, &Taught::default(), &own("沖縄に行きました"), &none);
+        let known = |s: &String| v.lines.iter().any(|l| bare(&l.text) == bare(s));
+        let after = |p: &&Plan| matches!(&p.how, How::Write(Job::After(_, first)) if known(first));
+        let like = |p: &&Plan| matches!(&p.how, How::Write(Job::Like(_, says)) if says.iter().flatten().all(known));
+        assert!(all.iter().filter(after).count() == AFTERS && all.iter().filter(like).count() >= AFTERS);
+        assert!(all.iter().any(|p| matches!(&p.how, How::Say(_))) && all.iter().all(|p| !p.acts.is_empty()));
+        // LLM を借りていなければ、案は文にできず、これまでの決め方で返す
+        assert!(texts(&v, &all, &none).is_none() && worded(&v, &taught, &own("沖縄に行きました"), &none).is_none());
     }
 
     #[test]

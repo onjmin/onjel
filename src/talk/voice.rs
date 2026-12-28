@@ -3,15 +3,18 @@
 use super::Talk;
 use super::decide::Scene;
 use super::form::{Form, Usual, group, unit};
+use super::lent::{Ask, Job, Lent, Trial};
 use super::lines::{Line, fill, gather};
 use super::net::{self, Net, dot};
 use super::record::{Record, seats};
+use super::sense::{Judge, Sense};
 use super::text::{Words, asks, bare, sentences};
 use super::weigh::{LOOKS, Weigh};
 use crate::rng::Rng;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
 
 /// ふだんの値を測るのに使う、記録の場面の数
 const VIEWS: usize = 6000;
@@ -34,11 +37,45 @@ impl Default for Config {
     }
 }
 
-/// 記録の場面。直前までの発言と、同じ返事でもう言った文
+/// 記録の場面。直前までの発言と、同じ返事でもう言った文と、次に言った文
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct View {
     pub before: Vec<String>,
     pub own: Vec<String>,
+    pub say: String,
+}
+
+/// 返し方の種類ごとに、LLM に見せる見本の数
+const LIKE: usize = 3;
+
+/// 返し方の案の、1文ぶん
+#[derive(Clone, Debug)]
+pub struct Step {
+    /// 返し方の種類（印の番号）
+    pub act: usize,
+    /// その種類の文のうち、この場面に合う順の見本
+    pub says: Vec<String>,
+    /// いちばん合う文
+    pub best: Idea,
+}
+
+/// 人が点を付けた返事。`before` は直前までの発言、`points` は `says` のそれぞれへの点
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Rated {
+    pub before: Vec<String>,
+    pub says: Vec<String>,
+    pub points: Vec<f32>,
+}
+
+/// 借りた LLM と、その読みを onjel の向きに直す対応
+pub struct Loan {
+    lent: Mutex<Lent>,
+    pub sense: Sense,
+    pub judge: Judge,
+    /// もう読んだ場面、もう書いた文、もう測った合い具合
+    known: Mutex<HashMap<Ask, Vec<f32>>>,
+    wrote: Mutex<HashMap<Job, String>>,
+    fits: Mutex<HashMap<Trial, Vec<f32>>>,
 }
 
 /// 言う文の案。`line` は持ち合わせの番号
@@ -60,6 +97,7 @@ pub struct Voice {
     pub names: Vec<String>,
     pub views: Vec<View>,
     pub weigh: Weigh,
+    pub loan: Option<Loan>,
     // ここから下は、上から計算し直せる
     pub form: Form,
     /// 読んだ記録の場面
@@ -90,17 +128,19 @@ impl Voice {
         let view = |s: &super::record::Spot| {
             let from = record.talks[record.home[s.said]].start.max(s.said.saturating_sub(4));
             let own = record.said[s.said].start..record.sentence(*s);
-            View { before: (from..s.said).map(whole).collect(), own: record.texts[own].to_vec() }
+            let say = record.texts[record.sentence(*s)].clone();
+            View { before: (from..s.said).map(whole).collect(), own: record.texts[own].to_vec(), say }
         };
         let views: Vec<View> = spots.iter().map(view).collect();
         let asked: Vec<Vec<f32>> = views.par_iter().map(|v| read(&net, &v.before, &v.own)).collect();
         let leans: Vec<Vec<f32>> = lines.par_iter().map(|l| net.said(&net.bag(&l.text))).collect();
         let (own, names) = group(&lines, &leans, &asked, config.marks, seed);
         tell("似た場面で使われる文をまとめました");
-        Voice::ready(net, words, lines, own, names, views, config.weigh.clone())
+        Voice::ready(net, words, lines, own, names, views, config.weigh.clone(), None)
     }
 
-    /// 学んだものから、使うときに要る値を計算する
+    /// 学んだものから、使うときに要る値を計算する。`felt` は、借りた LLM の読みを直した向き（場面ごと）
+    #[allow(clippy::too_many_arguments)]
     pub fn ready(
         net: Net,
         words: Words,
@@ -109,8 +149,12 @@ impl Voice {
         names: Vec<String>,
         views: Vec<View>,
         weigh: Weigh,
+        felt: Option<&[Vec<f32>]>,
     ) -> Voice {
-        let asked: Vec<Vec<f32>> = views.par_iter().map(|v| read(&net, &v.before, &v.own)).collect();
+        let mut asked: Vec<Vec<f32>> = views.par_iter().map(|v| read(&net, &v.before, &v.own)).collect();
+        if let Some(felt) = felt {
+            asked.iter_mut().zip(felt).for_each(|(a, f)| add(a, f));
+        }
         let leans: Vec<Vec<f32>> = lines.par_iter().map(|l| net.said(&net.bag(&l.text))).collect();
         let form = Form::new(&lines, &leans, &own, &names, &asked);
         let told: Vec<Vec<(String, f32)>> =
@@ -133,14 +177,97 @@ impl Voice {
         let seen = asked.into_par_iter().map(scene).collect();
         let sum = |of: fn(&Line) -> usize| lines.iter().map(of).sum::<usize>() as f32;
         let answers = (sum(|l| l.answers) / sum(|l| l.uses).max(1.0)).clamp(0.01, 0.99);
-        Voice { net, words, lines, own, names, views, weigh, form, seen, leans, usual, answers }
+        Voice { net, words, lines, own, names, views, weigh, loan: None, form, seen, leans, usual, answers }
     }
 
     /// 場面を読む。`before` はこれまでの発言（最後が相手の発言）、`own` はこの返事でもう言った文
     pub fn read(&self, before: &[String], own: &[String]) -> Scene {
-        let asked = read(&self.net, before, own);
+        let mut asked = read(&self.net, before, own);
+        if let Some(loan) = &self.loan {
+            let ask = ask(before, own);
+            self.ahead(std::slice::from_ref(&ask));
+            add(&mut asked, &loan.known.lock().unwrap()[&ask]);
+        }
         let calls = self.form.calls(&asked);
         Scene { marks: self.form.strong(&calls), calls, asked }
+    }
+
+    /// 小さな LLM を借りる。`sense` は読みを直す対応、`felt` は記録の場面を読ませて直した向き
+    pub fn borrow(self, lent: Lent, sense: Sense, felt: &[Vec<f32>], judge: Judge) -> Voice {
+        let (known, wrote, fits) = Default::default();
+        let loan = Some(Loan { lent: Mutex::new(lent), sense, judge, known, wrote, fits });
+        let v = self;
+        Voice { loan, ..Voice::ready(v.net, v.words, v.lines, v.own, v.names, v.views, v.weigh, Some(felt)) }
+    }
+
+    /// 記録の場面を LLM に読ませ、人が次に何と言ったかから、読みを直す対応を学ぶ
+    pub fn sense(&self, lent: &mut Lent, tell: impl FnMut(usize)) -> Result<(Sense, Vec<Vec<f32>>), String> {
+        let asks: Vec<Ask> = self.views.iter().map(|v| ask(&v.before, &v.own)).collect();
+        let felt = lent.feel(&asks, tell)?;
+        let says: Vec<Vec<f32>> = self.views.par_iter().map(|v| self.net.said(&self.net.bag(&v.say))).collect();
+        let own: Vec<Vec<f32>> = self.views.par_iter().map(|v| read(&self.net, &v.before, &v.own)).collect();
+        Ok(Sense::learn(&felt, &says, &own))
+    }
+
+    /// 借りた LLM に、場面をまとめて読ませておく。1つずつ読ませるより速い
+    pub fn ahead(&self, asks: &[Ask]) {
+        let Some(loan) = &self.loan else { return };
+        let mut new: Vec<Ask> = {
+            let known = loan.known.lock().unwrap();
+            asks.iter().filter(|a| !known.contains_key(*a)).cloned().collect()
+        };
+        new.sort_unstable();
+        new.dedup();
+        if new.is_empty() {
+            return;
+        }
+        let felt = loan.lent.lock().unwrap().feel(&new, |_| ()).unwrap_or_else(|e| panic!("{e}"));
+        let placed: Vec<Vec<f32>> = felt.par_iter().map(|f| loan.sense.place(f)).collect();
+        loan.known.lock().unwrap().extend(new.into_iter().zip(placed));
+    }
+
+    /// 借りた LLM に、決めた返し方を文にさせる。借りていなければ、なし
+    pub fn write(&self, jobs: &[Job]) -> Option<Vec<String>> {
+        let loan = self.loan.as_ref()?;
+        let mut new: Vec<Job> = {
+            let wrote = loan.wrote.lock().unwrap();
+            jobs.iter().filter(|j| !wrote.contains_key(*j)).cloned().collect()
+        };
+        new.sort_unstable();
+        new.dedup();
+        if !new.is_empty() {
+            let texts = loan.lent.lock().unwrap().write(&new).unwrap_or_else(|e| panic!("{e}"));
+            loan.wrote.lock().unwrap().extend(new.into_iter().zip(texts));
+        }
+        let wrote = loan.wrote.lock().unwrap();
+        Some(jobs.iter().map(|j| wrote[j].clone()).collect())
+    }
+
+    /// 返事の合い具合を見る目を、人が点を付けた返事から学ぶ。先に LLM を借りておく
+    pub fn judge(&mut self, rated: &[Rated], tell: impl FnMut(usize)) -> Result<(), String> {
+        let Some(loan) = &mut self.loan else { return Err("LLM を借りていません".into()) };
+        let trials: Vec<Trial> = rated.iter().map(|r| (r.before.clone(), r.says.clone())).collect();
+        let felt = loan.lent.get_mut().unwrap().weigh(&trials, tell)?;
+        loan.judge = Judge::learn(&felt, &rated.iter().map(|r| r.points.clone()).collect::<Vec<_>>());
+        Ok(())
+    }
+
+    /// 場面と、そこで言うかもしれない返事を、借りた LLM に続けて読ませ、学んだ目で合い具合を測る。借りていなければ、なし
+    pub fn fits(&self, trials: &[Trial]) -> Option<Vec<Vec<f32>>> {
+        let loan = self.loan.as_ref()?;
+        let mut new: Vec<Trial> = {
+            let fits = loan.fits.lock().unwrap();
+            trials.iter().filter(|t| !t.1.is_empty() && !fits.contains_key(*t)).cloned().collect()
+        };
+        new.sort_unstable();
+        new.dedup();
+        if !new.is_empty() {
+            let felt = loan.lent.lock().unwrap().weigh(&new, |_| ()).unwrap_or_else(|e| panic!("{e}"));
+            let score = |f: &Vec<Vec<f32>>| f.iter().map(|f| loan.judge.score(f)).collect::<Vec<f32>>();
+            loan.fits.lock().unwrap().extend(new.into_iter().zip(felt.iter().map(score)));
+        }
+        let fits = loan.fits.lock().unwrap();
+        Some(trials.iter().map(|t| fits.get(t).cloned().unwrap_or_default()).collect())
     }
 
     /// 言う文の向き
@@ -217,6 +344,38 @@ impl Voice {
         out
     }
 
+    /// 案を、返し方の種類ごとにまとめる。よい順に `count` 種類まで
+    fn steps(&self, ideas: Vec<Idea>, count: usize) -> Vec<Step> {
+        let mut out: Vec<Step> = vec![];
+        for idea in ideas {
+            let act = self.own[idea.line];
+            let room = out.len() < count;
+            match out.iter_mut().find(|s| s.act == act) {
+                Some(s) if s.says.len() < LIKE => s.says.push(idea.text),
+                None if room => out.push(Step { act, says: vec![idea.text.clone()], best: idea }),
+                _ => (),
+            }
+        }
+        out
+    }
+
+    /// 返し方の案を、よい順に `count` 個まで。1文目の種類は、どれも違う。続けて言うほどのことがあれば、2文目の種類も決める
+    pub fn ways(&self, before: &[String], told: &HashSet<String>, count: usize) -> Vec<Vec<Step>> {
+        let said = before.last().map_or("", String::as_str);
+        let firsts = self.steps(self.ideas(&self.read(before, &[]), said, &[], told), count);
+        let own = |s: &Step| vec![s.best.text.clone()];
+        self.ahead(&firsts.iter().map(|s| ask(before, &own(s))).collect::<Vec<_>>());
+        let whole = |first: Step| {
+            let scene = self.read(before, &own(&first));
+            let mut told = told.clone();
+            told.insert(bare(&first.best.text));
+            let next = self.steps(self.ideas(&scene, said, std::slice::from_ref(&first.best), &told), 1);
+            let next = next.into_iter().filter(|s| s.best.called >= self.weigh.more);
+            std::iter::once(first).chain(next).collect()
+        };
+        firsts.into_par_iter().map(whole).collect()
+    }
+
     /// 返事をする。文を1つずつ選び、続けて言うほどのことがなくなったら終える
     pub fn reply(&self, before: &[String], told: &HashSet<String>) -> Vec<Idea> {
         let mut told = told.clone();
@@ -234,6 +393,15 @@ impl Voice {
         }
         out
     }
+}
+
+fn add(to: &mut [f32], from: &[f32]) {
+    to.iter_mut().zip(from).for_each(|(a, b)| *a += b);
+}
+
+/// 借りた LLM に読ませる場面。網と同じく、直前の4つの発言までを見せる
+pub fn ask(before: &[String], own: &[String]) -> Ask {
+    (before[before.len().saturating_sub(4)..].to_vec(), own.to_vec())
 }
 
 fn read(net: &Net, before: &[String], own: &[String]) -> Vec<f32> {
