@@ -59,7 +59,7 @@ pub struct Step {
     pub best: Idea,
 }
 
-/// 人が点を付けた返事。`before` は直前までの発言、`points` は `says` のそれぞれへの点
+/// 調査者が点を付けた返事。`before` は直前までの発言、`points` は `says` のそれぞれへの点
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Rated {
     pub before: Vec<String>,
@@ -243,7 +243,7 @@ impl Voice {
         Some(jobs.iter().map(|j| wrote[j].clone()).collect())
     }
 
-    /// 返事の合い具合を見る目を、人が点を付けた返事から学ぶ。先に LLM を借りておく
+    /// 返事の合い具合を見る目を、調査者が点を付けた返事から学ぶ。先に LLM を借りておく
     pub fn judge(&mut self, rated: &[Rated], tell: impl FnMut(usize)) -> Result<(), String> {
         let Some(loan) = &mut self.loan else { return Err("LLM を借りていません".into()) };
         let trials: Vec<Trial> = rated.iter().map(|r| (r.before.clone(), r.says.clone())).collect();

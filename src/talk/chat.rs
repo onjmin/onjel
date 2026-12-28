@@ -147,13 +147,17 @@ impl Taught {
 }
 
 /// 返事と、そう返したわけ
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Reply {
     pub text: String,
     /// 使った規則の番号。ふだんの決め方なら、なし
     pub habit: Option<usize>,
     /// ふだんの決め方で選んだ、文ごとの返し方
     pub acts: Vec<usize>,
+    /// 選ぶ目で比べた案の数。比べていなければ 0
+    pub among: usize,
+    /// 借りた LLM が文にした
+    pub lent: bool,
 }
 
 /// onjel が決めた返し方
@@ -235,7 +239,8 @@ fn worded(voice: &Voice, taught: &Taught, before: &[String], told: &HashSet<Stri
     let points: Vec<f32> = texts.iter().zip(fits).map(score).collect();
     let best = (0..points.len()).max_by(|a, b| points[*a].total_cmp(&points[*b]).then(b.cmp(a)))?;
     let (i, text) = &texts[best];
-    Some(Reply { text: text.clone(), habit: plans[*i].habit, acts: plans[*i].acts.clone() })
+    let Plan { how, habit, acts, .. } = plans.into_iter().nth(*i)?;
+    Some(Reply { text: text.clone(), habit, acts, among: texts.len(), lent: matches!(how, How::Write(_)) })
 }
 
 /// 直されたことを使って返事をする
@@ -247,13 +252,13 @@ pub fn reply(voice: &Voice, taught: &Taught, before: &[String], told: &HashSet<S
     let last = before.last().map_or("", String::as_str);
     if let Some(h) = taught.find(&scene, last) {
         if let Some(text) = taught.say(voice, h, &scene, last, told) {
-            return Reply { text, habit: Some(h), acts: vec![] };
+            return Reply { text, habit: Some(h), ..Reply::default() };
         }
     }
     let ideas = voice.reply(before, told);
     let text = join(ideas.iter().map(|i| i.text.as_str()));
     let acts = ideas.iter().map(|i| voice.own[i.line]).collect();
-    Reply { text: if text.is_empty() { "…".into() } else { text }, habit: None, acts }
+    Reply { text: if text.is_empty() { "…".into() } else { text }, acts, ..Reply::default() }
 }
 
 #[derive(Default)]
@@ -292,7 +297,7 @@ impl Chat {
     /// 最後の返事を、直してもらった言い方に差し替える
     pub fn mend(&mut self, say: &str) {
         self.said.pop();
-        self.keep(Reply { text: say.to_string(), habit: None, acts: vec![] });
+        self.keep(Reply { text: say.to_string(), ..Reply::default() });
     }
 
     /// 最後の返事の、わけ
@@ -315,7 +320,13 @@ impl Chat {
                 format!("記録で、こういう話によく返されていた言い方から選びました：{}の仲間", acts.join("と"))
             }
         };
-        format!("こう返されやすい話だと読みました：{}\n{how}", marks.join("／"))
+        let by = if reply.lent { "それを見本に、借りた LLM が文にしました。" } else { "" };
+        let eye = match reply.among {
+            0 | 1 => String::new(),
+            n => format!("{n}個の案を比べて、いちばん合うと見たものです。"),
+        };
+        let made = if by.is_empty() && eye.is_empty() { String::new() } else { format!("\n{by}{eye}") };
+        format!("こう返されやすい話だと読みました：{}\n{how}{made}", marks.join("／"))
     }
 }
 
@@ -445,6 +456,17 @@ mod tests {
         let replies = [(); 3].map(|_| chat.answer(&v, &taught, "頭が痛いです").text);
         assert_eq!(replies[0], "無理しないでくださいね。");
         assert!(replies[1] != replies[0] && replies[2] != replies[0]);
+    }
+
+    #[test]
+    fn says_so_when_the_borrowed_model_worded_the_reply() {
+        let (v, taught, mut chat) = (voice(), Taught::default(), Chat::default());
+        chat.answer(&v, &taught, "沖縄に行きました");
+        assert!(!chat.why(&v, &taught).contains("LLM"));
+        let last = chat.last.as_mut().unwrap();
+        (last.lent, last.among) = (true, 9);
+        let why = chat.why(&v, &taught);
+        assert!(why.contains("借りた LLM が文にしました") && why.contains("9個の案"), "{why}");
     }
 
     #[test]

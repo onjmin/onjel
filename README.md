@@ -3,7 +3,7 @@ An intelligence designed as a replacement for Claude
 
 **目指すもの**：LLM に依らず、自分を記述・改善しながら知能を獲得し、最終的に LLM 以上の汎用な出力に届く系。意図を伝える手間は、最初はかかってもよいとしています。
 
-**いまの姿**：知識をほとんど持たずに始まり、例を見せるだけで意図を受け取り、よく出る手順に名前を付けて育ちます。LLM は使っていません。まだ、整数や文字列の短い変換を覚え、片言の雑談を返す段階で、目指すものには遠く届いていません。
+**いまの姿**：知識をほとんど持たずに始まり、例を見せるだけで意図を受け取り、よく出る手順に名前を付けて育ちます。LLM は、雑談の言葉の部品に借りる試作のほかでは使っていません。まだ、整数や文字列の短い変換を覚え、片言の雑談を返す段階で、目指すものには遠く届いていません。
 
 目標・制約・これまでにわかったことの根拠は [research/](research/README.md) にまとめています。
 
@@ -50,7 +50,7 @@ $ onjel teach 倍の最大
 | `onjel show` | 監査票を見る |
 | `onjel approve 理由` / `reject 理由` | 承認して公開する / 却下する |
 | `onjel study --learn 一覧` | 対話の記録から、雑談のしかたを学ぶ |
-| `onjel talk` | 雑談する。返事を直して教えられる |
+| `onjel talk` | 雑談する。返事を直して教えられる。`--lent` で、小さな LLM を言葉の部品に借りる（下の「雑談」） |
 | `onjel experiment 種類` | 下の実験を再現する（16スレッドのPCで各1分以内）。実際の質問での実験（`reach` / `tune` / `dev` / `topics` / `holdout` / `versions`）は [research/11](research/11_実際の質問での実験の設計.md)、学ぶ問題を指定する `train` と候補を書き出す `candidates` は [research/20](research/20_M2の測り方.md)、雑談の `talk-teach` / `talk-say` / `talk-weigh` は [research/21](research/21_雑談を計画に入れる.md) |
 
 教わった内容と版は `state/` に入ります（Git の管理外）。
@@ -79,6 +79,17 @@ onjel: それはしんどいですね。
 ```
 
 まだ意味はよく読めません。逆の意味の話に広がることもあります（[research/21](research/21_雑談を計画に入れる.md) の 21.12）。
+
+#### 小さな LLM を言葉の部品に借りる（試作）
+
+```
+cp research/prototypes/talk_rated.jsonl state/
+onjel talk --lent "python -X utf8 research/prototypes/talk_words.py Qwen/Qwen3.5-2B --gpu"
+```
+
+相手の発言を読むのと、返事を文にするのを、他者が作った小さな LLM（Qwen3.5 2B）に任せます。返し方の案を出すのと、教わった直しを使うのは onjel です。できた文から1つを選ぶ目は、返事1,468個に付けた点から学びます。いまの点は、調査をしている Claude が付けたもので、人の好みではありません。PyTorch と transformers が入った Python と、GPU のメモリが4〜5GB 要ります。初めの1回だけ、記録を読ませるので時間がかかります。
+
+LLM だけの返事より良いかは、どちらの返事か伏せた読み比べで確かめているところです。良くなければ、雑談は LLM に任せます（[research/21](research/21_雑談を計画に入れる.md) の 21.13）。
 
 ## しくみ
 

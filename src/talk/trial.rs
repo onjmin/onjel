@@ -68,7 +68,7 @@ pub fn study(learned: &Path, set: &str, to: &Path) -> Result<(), String> {
 }
 
 /// 学んだものを読む。`lent` があれば、そのコマンドで小さな LLM を借りる。初めて借りるときは、記録の場面を読ませて読みを
-/// 直す対応を学び、人が点を付けた返事（`talk_rated.jsonl`）を読ませて選ぶ目を学び、`talk_lent.bin` に残す
+/// 直す対応を学び、調査者が点を付けた返事（`talk_rated.jsonl`）を読ませて選ぶ目を学び、`talk_lent.bin` に残す
 pub fn load(from: &Path, lent: Option<&str>) -> Result<Voice, String> {
     let fail = |e: &dyn std::fmt::Display| format!("{}: {e}", from.display());
     let bytes = std::fs::read(from).map_err(|e| fail(&e))?;
