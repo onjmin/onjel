@@ -16,7 +16,7 @@
 | S9 | [Scaling Data-Constrained Language Models](https://arxiv.org/abs/2305.16264) | 05.2 |
 | S10 | [Help Net Security: Anthropic releases Rattle](https://www.helpnetsecurity.com/2026/12/21/anthropic-rattle-language-available/)、[The New Stack](https://thenewstack.io/anthropic-rattle-verified-language/) | 02.3 |
 | S11 | [Compositional Semantic Parsing on Semi-Structured Tables](https://arxiv.org/abs/1508.00305)（WikiTableQuestions）、[配布元](https://github.com/ppasupat/WikiTableQuestions) | 11.1、11.7 |
-| S12 | [KQA Pro](https://arxiv.org/abs/2007.03875)、[配布元](https://github.com/shijx12/KQAPro_Baselines) | 11.1 |
+| S12 | [KQA Pro](https://arxiv.org/abs/2007.03875)、[配布元](https://github.com/shijx12/KQAPro_Baselines) | 11.1、22.2〜22.5、22.9〜22.11 |
 | S13 | [MuSiQue](https://arxiv.org/abs/2108.00573)、[配布元](https://github.com/StonyBrookNLP/musique) | 11.1 |
 | S14 | [Topic Transferable Table Question Answering](https://arxiv.org/abs/2109.07377)、[配布元](https://github.com/IBM/T3QA) | 11.1 |
 | S15 | [Memory Augmented Policy Optimization](https://arxiv.org/abs/1807.02322) | 11.1 |
@@ -50,13 +50,22 @@
 | S43 | [The Hydra Effect](https://arxiv.org/abs/2307.15771) | 17.2 |
 | S44 | [Wu's Method can Boost Symbolic AI…](https://arxiv.org/abs/2404.06405) | 17.2 |
 | S45 | [Open Domain Question Answering over Tables via Dense Retrieval](https://arxiv.org/abs/2103.12011)（NQ-Tables） | 11.8 |
-| S46 | [GSM-Symbolic](https://arxiv.org/abs/2410.05229)（Mirzadeh ら） | 19.1、19.2 |
+| S46 | [GSM-Symbolic](https://arxiv.org/abs/2410.05229)（Mirzadeh ら） | 19.1、19.2、22.2 |
 | S47 | [AntiLeakBench](https://arxiv.org/abs/2412.13670) | 19.1、19.2 |
 | S48 | [The Design and Implementation of XiaoIce, an Empathetic Social Chatbot](https://arxiv.org/abs/1812.08989) | 21.2 |
 | S49 | [Towards a Human-like Open-Domain Chatbot](https://arxiv.org/abs/2001.09977)（Meena、SSA） | 21.2、21.3、21.8 |
 | S50 | [A Repository of Conversational Datasets](https://arxiv.org/abs/1904.06472)（Henderson ら） | 21.3 |
 | S51 | [RealPersonaChat](https://github.com/nu-dialogue/real-persona-chat) | 21.4 |
 | S52 | [「りんな」の仕組みの報道](https://www.itmedia.co.jp/news/articles/1605/27/news110.html)（ITmedia、2016年） | 21.2 |
+| S53 | [KQA Pro の写し（Hugging Face の drt/kqa_pro）](https://huggingface.co/datasets/drt/kqa_pro)（版は 0b26da6） | 22.9 |
+| S54 | [Can ChatGPT Replace Traditional KBQA Models?](https://arxiv.org/abs/2303.07992)（2023年） | 22.11 |
+| S55 | [Interactive-KBQA](https://arxiv.org/abs/2402.15131)（2024年） | 22.10、22.11 |
+| S56 | [Training Verifiers to Solve Math Word Problems](https://arxiv.org/abs/2110.14168)（GSM8K）、[配布元](https://huggingface.co/datasets/openai/gsm8k) | 22.2 |
+| S57 | [GSM-Symbolic の配布元](https://huggingface.co/datasets/apple/GSM-Symbolic) | 22.2 |
+| S58 | [WARM](https://arxiv.org/abs/2104.06722)（EW10K） | 22.2 |
+| S59 | [LiveCodeBench](https://arxiv.org/abs/2403.07974)、[配布元](https://huggingface.co/datasets/livecodebench/code_generation_lite) | 22.2 |
+| S60 | [ARC-AGI-2](https://arxiv.org/abs/2505.11831)、[配布元](https://github.com/arcprize/ARC-AGI-2) | 22.2 |
+| S61 | [Mintaka](https://arxiv.org/abs/2210.01613)（2022年） | 22.3 |
 
 S13 は論文本文を読めておらず、配布元の説明と、質問の見本15問で判断しました。S15 の数値は論文の要旨で確認しました。S12 と S14 も、本文は一部しか読めていません。
 
@@ -65,3 +74,5 @@ S10 は二次的な報道で、Anthropic 自身の発表は確認していませ
 S32〜S45 の確かめ方は [17.6](17_他のモデルの検討_Claude_Opus5.6_B.md) に書きました。
 
 S48〜S50 は、arXiv の論文の HTML 版（ar5iv）で、使った数値の表か本文を読みました。S51 は配布元の説明を読み、データ（v1.0.0）を取得して中身を確かめました（13,583対話、408,619発話、233人）。S52 は報道です。
+
+22 で使った S12 の数字と、S54〜S56・S58 は、論文の HTML 版（ar5iv）で、使った数値の表か本文を読みました。S53・S57・S59・S60 は、配布元の説明とファイルの一覧（大きさ、照合値）だけを見ました（2026-12-29）。データは取得していません。S61 は、論文の説明だけを確かめました。
