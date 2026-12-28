@@ -13,6 +13,7 @@
 //! - [`learn`]  質問と正解だけから学ぶ
 //! - [`table`]  人間の記録（表）への質問に答える実験
 //! - [`kb`]     知識ベースへの質問に答える実験
+//! - [`rival`]  学び方を比べる相手（一から学ぶ小さな網）に、同じ探し方をさせる。実験だけで使う
 //! - [`talk`]   雑談。相手の発言を読み、何を言うかを決め、直されたら覚える
 //! - [`web`]    ブラウザーの画面からの入口
 
@@ -25,6 +26,7 @@ pub mod lab;
 pub mod lang;
 pub mod learn;
 pub mod mind;
+pub mod rival;
 pub mod rng;
 pub mod search;
 pub mod store;

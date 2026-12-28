@@ -154,6 +154,18 @@ pub fn train(learned: &Path, list: &Path, config: &Config, seed: u64, dump: &str
     write(&format!("{dump}.summary.json"), &(summary.to_string() + "\n"))
 }
 
+/// 比べる相手の網（[`crate::rival`]）に、同じ問題を同じ素子で探させる
+pub fn rival(learned: &Path, list: &Path, config: &Config) -> Result<(), String> {
+    let (given, asked) = (read(learned)?, read(list)?);
+    let known: HashSet<&str> = given.iter().map(|g| g.0.context.as_str()).collect();
+    if let Some((q, _)) = asked.iter().find(|g| known.contains(g.0.context.as_str())) {
+        return Err(format!("測る問題と学ぶ問題に、同じ表があります（{}）", q.context));
+    }
+    let names: Vec<String> = given.iter().chain(&asked).map(|g| g.0.id.clone()).collect();
+    let ops: Vec<&str> = Op::ALL.iter().map(|o| o.name()).collect();
+    crate::rival::serve(&tasks(&given), &tasks(&asked), &names, &ops, config)
+}
+
 /// 1問から書き出す候補の上限
 const MOST: usize = 1024;
 

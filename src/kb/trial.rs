@@ -1,7 +1,7 @@
 //! 学ぶ問題と測る問題を一覧で指定して、学ばせて測る。表の [`crate::table::versions::train`] と同じやり方。
 
 use super::Base;
-use super::lang::show;
+use super::lang::{Op, show};
 use super::score::Answer;
 use super::view::{Question, Task};
 use crate::guide::{Guide, Limit};
@@ -39,15 +39,32 @@ fn detail(version: &Version, t: &Task, a: &Answered, config: &Config) -> String 
     .to_string()
 }
 
-/// 学ぶ順は一覧の順。`dump`.jsonl と `dump`.summary.json を書き出す。
-pub fn train(base: &Base, learned: &Path, list: &Path, config: &Config, seed: u64, dump: &str) -> Result<(), String> {
+/// 学ぶ問題と測る問題を読む。同じ問題があれば、読まない。
+fn pair(learned: &Path, list: &Path) -> Result<(Vec<Question>, Vec<Question>), String> {
     let (given, asked) = (read(learned)?, read(list)?);
     let known: HashSet<&str> = given.iter().map(|q| q.id.as_str()).collect();
     if let Some(q) = asked.iter().find(|q| known.contains(q.id.as_str())) {
         return Err(format!("測る問題と学ぶ問題に、同じ問題があります（{}）", q.id));
     }
-    let given: Vec<Task> = given.iter().map(|question| Task { question, base }).collect();
-    let asked: Vec<Task> = asked.iter().map(|question| Task { question, base }).collect();
+    Ok((given, asked))
+}
+
+fn tasks<'a>(all: &'a [Question], base: &'a Base) -> Vec<Task<'a>> {
+    all.iter().map(|question| Task { question, base }).collect()
+}
+
+/// 比べる相手の網（[`crate::rival`]）に、同じ問題を同じ素子で探させる
+pub fn rival(base: &Base, learned: &Path, list: &Path, config: &Config) -> Result<(), String> {
+    let (given, asked) = pair(learned, list)?;
+    let names: Vec<String> = given.iter().chain(&asked).map(|q| q.id.clone()).collect();
+    let ops: Vec<&str> = Op::ALL.iter().map(|o| o.name()).collect();
+    crate::rival::serve(&tasks(&given, base), &tasks(&asked, base), &names, &ops, config)
+}
+
+/// 学ぶ順は一覧の順。`dump`.jsonl と `dump`.summary.json を書き出す。
+pub fn train(base: &Base, learned: &Path, list: &Path, config: &Config, seed: u64, dump: &str) -> Result<(), String> {
+    let (given, asked) = pair(learned, list)?;
+    let (given, asked) = (tasks(&given, base), tasks(&asked, base));
     let start = Instant::now();
     let (version, log) = learn(&given, config, seed);
     let learning = start.elapsed().as_secs_f64();
