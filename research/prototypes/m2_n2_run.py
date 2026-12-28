@@ -9,7 +9,7 @@ PC を重くしないよう、優先度は最低にする。
 import json, os, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-FREE_MB, FREE_LOAD = 2200, 50  # 画面の分を含めて、これより多く使われていれば待つ
+FREE_MB, FREE_LOAD = 1700, 50  # 画面の分を含めて、これより多く使われていれば待つ（網の分の上限 4,300MB と合わせて 6GB）
 
 
 def busy():

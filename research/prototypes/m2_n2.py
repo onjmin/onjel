@@ -504,7 +504,7 @@ def main():
     p.add_argument('--tokens', type=int, default=12000, help='1度に勾配を計算する印の数の上限（GPU のメモリを抑える）')
     p.add_argument('--budget', type=int, default=32768, help='点を付けるときの1つの束の印の数')
     p.add_argument('--gpu-mb', type=int, default=4000, help='GPU のメモリの上限')
-    p.add_argument('--others-mb', type=int, default=2200, help='ほかのプログラムがこれより多く使い始めたら、続きから再開できる形で止める')
+    p.add_argument('--others-mb', type=int, default=1700, help='ほかのプログラムがこれより多く使い始めたら、続きから再開できる形で止める')
     p.add_argument('--keep', type=int, default=1, help='途中経過を残すか')
     p = sub.add_parser('answer')
     for n in ('test', 'out'): p.add_argument(n)
