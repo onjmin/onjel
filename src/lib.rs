@@ -12,6 +12,7 @@
 //! - [`guide`]  経験に導かれる探索
 //! - [`learn`]  質問と正解だけから学ぶ
 //! - [`table`]  人間の記録（表）への質問に答える実験
+//! - [`kb`]     知識ベースへの質問に答える実験
 //! - [`talk`]   雑談。相手の発言を読み、何を言うかを決め、直されたら覚える
 //! - [`web`]    ブラウザーの画面からの入口
 
@@ -19,6 +20,7 @@ pub mod domain;
 pub mod guide;
 pub mod human;
 pub mod improve;
+pub mod kb;
 pub mod lab;
 pub mod lang;
 pub mod learn;

@@ -6,7 +6,7 @@ use onjel::rng::Rng;
 use onjel::search::{Example, search};
 use onjel::store::{Store, ticket};
 use onjel::talk::chat::{Chat, Taught};
-use onjel::{table, talk};
+use onjel::{kb, table, talk};
 use std::io::{BufRead, Write};
 use std::path::Path;
 
@@ -27,7 +27,7 @@ onjel — 例で意図を伝えると手順を見つけ、使うほど語彙が�
   onjel study                対話の記録（--learn 一覧）から、雑談のしかたを学ぶ
   onjel talk                 雑談する。返事を直して教えられる（先に study が要る）
 
-  onjel experiment 種類      learn / shift / control / improve / drift / reach / tune / dev / topics / holdout / versions / train / candidates / replay / talk-teach / talk-say / talk-weigh
+  onjel experiment 種類      learn / shift / control / improve / drift / reach / tune / dev / topics / holdout / versions / train / candidates / replay / kb-gold / kb-train / talk-teach / talk-say / talk-weigh
 
 値は [1,2,3] か 5 か \"abc\"（文字コードのリスト）。
   --dir フォルダ   状態の置き場所（既定は state）
@@ -40,6 +40,7 @@ onjel — 例で意図を伝えると手順を見つけ、使うほど語彙が�
   --questions 一覧 測る問題の JSONL（train で使う）。candidates では、候補を書き出す問題（「,」で区切って並べられる）
   --ways 数        candidates で、同じ状態に着く別の手順も1つずつ数えて、この数まで書き出す
   --answers 名前=ファイル  手順を調べる答えの JSONL（replay で使う。名前は、どの系の答えか）
+  --base ファイル  知識ベース（kb.json。kb-gold・kb-train で使う）
   --dump ファイル  reach・dev・topics・holdout・talk-teach の結果を書き出す
   --lent コマンド  雑談で、小さな LLM を言葉の出し入れに借りる（research/prototypes/talk_words.py を動かすコマンド）
   --set 名前=値,…  tune・dev・topics・holdout の学び方を変える（rounds、rate、tasks など）";
@@ -80,6 +81,7 @@ fn start() -> Result<(), String> {
     };
     let answers = option(&mut args, "--answers")?;
     let dump = option(&mut args, "--dump")?;
+    let base = option(&mut args, "--base")?;
     let lent = option(&mut args, "--lent")?;
     let set = option(&mut args, "--set")?.unwrap_or_default();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -110,6 +112,20 @@ fn start() -> Result<(), String> {
         _ => {}
     }
     let setup = table::trial::configure(&set)?;
+    if let ["experiment", kind] = args.as_slice()
+        && let Some(kind) = kind.strip_prefix("kb-")
+    {
+        let base = kb::Base::load(Path::new(&need(&base, "--base")?))?;
+        let (questions, dump) = (need(&questions, "--questions")?, need(&dump, "--dump")?);
+        return match kind {
+            "gold" => kb::lab::gold(&base, learned.as_ref().map(Path::new), Path::new(&questions), &dump),
+            "train" => {
+                let learned = need(&learned, "--learn")?;
+                kb::trial::train(&base, Path::new(&learned), Path::new(&questions), &setup.config, setup.seed, &dump)
+            }
+            _ => Err("知識ベースの実験は kb-gold / kb-train です".into()),
+        };
+    }
     let store = || Store::open(&dir);
     match args.as_slice() {
         ["teach"] => teach(&store()?, None, budget),
