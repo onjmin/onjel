@@ -1,6 +1,6 @@
 """M2 の相手 N2（道具付き）：onjel と同じ探索が、経験なしの順で並べた手順の候補から1つを選ぶ網を、一から学ぶ（research/20.2、20.13）。
 
-外から学習済みの重み・単語の埋め込み・語彙は使わない。質問・候補の手順・手順の答えを読み、候補ごとに点を付ける。点には、
+外から学習済みの重み・単語の埋め込み・語彙は使わない。質問と候補の手順を読み、候補ごとに点を付ける。点には、
 候補の費用（経験なしの順のビット数）を引いたものを足す。点を付ける部分は0から始めるので、学ぶ前の N2 は、経験なしの順の
 確からしさ（2^-費用）そのものになる。答えは、onjel と同じく、同じ答えになる候補の確からしさを足して、最も高い答えを選ぶ。
 正解に着く候補が1つもない問題は、学ぶことに使えない（届く割合として数える）。
@@ -19,7 +19,8 @@
   ほかの語は、問題ごとに番号を振り直した名無しの印にする（同じ語は同じ印。番号は、学ぶたびに入れ替える）。
   onjel が手がかりに使うもの（guide.rs の Scene）も、印に足して見せる：語の種類（年・整数など）、場所（質問・素子・列・値・答え）、
   質問と手順の両方に出てくるか、質問の語で表と結び付くのに手順が使っていないか、列の値の種類（日付・数など）と位置、
-  値に一致した行の数、マス全体と一致したか。
+  値に一致した行の数、マス全体と一致したか。--answer 1 なら、手順の答え（値の数と、初めの8語まで）も読む。
+学ぶ設定の既定値は、試運転で決めたもの（research/20.13）。
 """
 import argparse, collections, concurrent.futures, copy, functools, json, math, os, pickle, re, sys, time, unicodedata
 sys.dont_write_bytecode = True
@@ -316,17 +317,18 @@ def collate(parts, dev):
     return torch.from_numpy(x).to(dev), torch.from_numpy(marks).to(dev)
 
 
-def bundles(items, budget, dev):
-    """点を付けるための束。長さの同じ候補どうしをまとめ、GPU に置いておく。"""
+def bundles(items, budget, dev, view):
+    """点を付けるための束。安い順に view 個までの候補を、長さの同じものどうしでまとめ、GPU に置いておく。"""
     import numpy as np
     import torch
-    size, cost = np.concatenate([q['len'] for q in items]), np.concatenate([q['cost'] for q in items])
-    cuts = np.cumsum([0] + [len(q['cost']) for q in items])
+    size, cost = np.concatenate([q['len'][:view] for q in items]), np.concatenate([q['cost'][:view] for q in items])
+    cuts = np.cumsum([0] + [len(q['cost'][:view]) for q in items])
     x = np.zeros((cuts[-1], size.max()), dtype=np.int16)
     marks = np.zeros((*x.shape, len(MARKS)), dtype=np.uint8)
     for q, b, e in zip(items, cuts, cuts[1:]):
         w = min(x.shape[1], q['x'].shape[1])
-        x[b:e, :w], marks[b:e, :w, 0], marks[b:e, :w, 1:] = q['names'][q['x'][:, :w]], q['kind'][q['x'][:, :w]], q['marks'][:, :w]
+        some = q['x'][:view, :w]
+        x[b:e, :w], marks[b:e, :w, 0], marks[b:e, :w, 1:] = q['names'][some], q['kind'][some], q['marks'][:view, :w]
     out = []
     for n in np.unique(size).tolist():
         same_size = np.flatnonzero(size == n)
@@ -353,9 +355,9 @@ def choose(q, s):
     """同じ答えになる候補の確からしさを足し、最も高い答えの、最もありそうな候補の番号を返す（onjel の Trace::shown と同じ考え）"""
     import numpy as np
     if not len(s): return None
-    p = np.exp(s - s.max())
-    mass = np.bincount(q['answer'], p)
-    return int(np.where(q['answer'] == mass.argmax(), s, -np.inf).argmax())
+    answer = q['answer'][:len(s)]
+    mass = np.bincount(answer, np.exp(s - s.max()))
+    return int(np.where(answer == mass.argmax(), s, -np.inf).argmax())
 
 
 def told(q, j):
@@ -369,7 +371,7 @@ def judge(items, all_scores):
     picks = [choose(q, s) for q, s in zip(items, all_scores)]
     right = {q['id']: int(j is not None and q['ok'][j]) for q, j in zip(items, picks)}
     rate = mean(right, {q['id']: q['context'] for q in items})
-    loss = [np.logaddexp.reduce(s) - np.logaddexp.reduce(s[q['ok']]) for q, s in zip(items, all_scores) if q['ok'].any()]
+    loss = [np.logaddexp.reduce(s) - np.logaddexp.reduce(s[q['ok'][:len(s)]]) for q, s in zip(items, all_scores) if q['ok'][:len(s)].any()]
     return picks, right, rate, float(np.mean(loss))
 
 
@@ -388,7 +390,7 @@ def others():
 
 
 def draw(some, k, cost, near, rng):
-    """some から k 個を、くじで取り出す。費用が1ビット安いごとに、2^near 倍選ばれやすい。返すのは、番号と、選ばれやすさを打ち消す重みの対数。"""
+    """some から k 個を、くじで取り出す。費用が1ビット安いごとに、2^near 倍選ばれやすい。返すのは、番号と、選ばれやすさを打ち消す重みの対数（取り出さなかった分を、これで補う）。"""
     import numpy as np
     if len(some) <= k: return some, np.zeros(len(some), dtype=np.float32)
     ease = -near * LN2 * cost[some]
@@ -407,7 +409,7 @@ def slope(net, opt, batch, a, rng, dev):
     for q in batch:
         ps, pw = draw(np.flatnonzero(q['ok']), a.maxpos, q['cost'], a.near, rng)
         ns, nw = draw(np.flatnonzero(~q['ok']), a.sample - len(ps), q['cost'], a.near, rng)
-        parts.append((q, np.concatenate([ps, ns]), anonymous(q, a.hide, rng), np.concatenate([pw, nw]) * a.even))
+        parts.append((q, np.concatenate([ps, ns]), anonymous(q, a.hide, rng), np.concatenate([pw, nw])))
     # 長さの近い問題どうしをまとめ、上限に収まる分ずつ勾配をためる（結果は、まとめて学ぶのと同じ）
     parts.sort(key=lambda p: p[0]['len'][p[1]].max())
     groups, cur, rows = [], [], 0
@@ -463,7 +465,8 @@ def learn(a):
         net.load_state_dict(c['net']); calm.load_state_dict(c['calm']); opt.load_state_dict(c['opt']); sched.load_state_dict(c['sched'])
         rng.bit_generator.state = c['rng']; torch.set_rng_state(c['cpu_rng'].cpu()); torch.cuda.set_rng_state(c['gpu_rng'].cpu())
         print(f'{s["step"]}歩から再開', file=sys.stderr)
-    bundled = bundles(hold, a.budget, dev)
+    view = a.view or k
+    bundled = bundles(hold, a.budget, dev, view)
     torch.cuda.reset_peak_memory_stats()
     began, began_cpu = time.time(), time.process_time()
     while s['step'] < a.steps and s['bad'] < a.patience:
@@ -500,10 +503,11 @@ def learn(a):
                 sys.exit(75)
             began = time.time()
     net.load_state_dict(s['best_net'])
+    if view < k: bundled = bundles(hold, a.budget, dev, k)
     picks, right, rate, vloss = judge(hold, scores(net, bundled))
     with open(a.out + '.hold.jsonl', 'w', encoding='utf-8', newline='\n') as f:
         for q, j in zip(hold, picks): f.write(json.dumps({'id': q['id'], 'correct': right[q['id']], **told(q, j)}, ensure_ascii=False) + '\n')
-    setup = {n: getattr(a, n) for n in ('size', 'answer', 'seed', 'lr', 'steps', 'every', 'patience', 'qbatch', 'sample', 'maxpos', 'near', 'even', 'drop', 'hide', 'smooth', 'decay', 'least')}
+    setup = {n: getattr(a, n) for n in ('size', 'answer', 'seed', 'lr', 'steps', 'every', 'patience', 'view', 'qbatch', 'sample', 'maxpos', 'near', 'drop', 'hide', 'smooth', 'decay', 'least')}
     setup['n'] = len(items)
     torch.save({'net': s['best_net'], 'vocab': vocab, 'setup': setup, 'k': k}, a.out + '.pt')
     summary = {**setup, 'k': k, 'params': params, 'vocab': len(vocab), 'learnable': len(own), 'hold': round(rate[0], 2), 'hold_half_width_95': round(rate[1], 2),
@@ -529,7 +533,7 @@ def answer(a):
     encode(items, table, c['vocab'], own)
     net = build(own.size, WORD + len(c['vocab']), own.drop).to(dev)
     net.load_state_dict(c['net'])
-    bundled = bundles(items, a.budget, dev)
+    bundled = bundles(items, a.budget, dev, k)
     torch.cuda.synchronize(); solving = time.time()
     all_scores = scores(net, bundled)
     solving = time.time() - solving
@@ -554,16 +558,16 @@ def main():
     for n in ('list', 'pack', 'hold', 'out'): p.add_argument(n)
     p.add_argument('--seed', type=int, default=1)
     p.add_argument('--size', choices=sorted(SIZES), default='s')
-    p.add_argument('--answer', type=int, default=1, help='手順の答えも読むか')
+    p.add_argument('--answer', type=int, default=0, help='手順の答えも読むか')
     p.add_argument('--least', type=int, default=3, help='語彙に入れる語の、出てくる回数の下限')
     p.add_argument('--qbatch', type=int, default=16, help='1歩で見る問題の数')
     p.add_argument('--sample', type=int, default=32, help='1問から1歩で見る候補の数（正解の候補を含む）')
     p.add_argument('--maxpos', type=int, default=8, help='そのうち正解に着く候補の上限')
-    p.add_argument('--near', type=float, default=0.0, help='費用の安い候補を、どれだけ選びやすくするか（0 なら、どれも同じ。1 なら、経験なしの順の確からしさどおり）')
-    p.add_argument('--even', type=int, default=1, help='取り出さなかった候補の分を、重みで補うか')
+    p.add_argument('--near', type=float, default=0.5, help='費用の安い候補を、どれだけ選びやすくするか（0 なら、どれも同じ。1 なら、経験なしの順の確からしさどおり）')
     p.add_argument('--steps', type=int, default=4000)
     p.add_argument('--every', type=int, default=250)
     p.add_argument('--patience', type=int, default=6)
+    p.add_argument('--view', type=int, default=256, help='止める時点を選ぶときに点を付ける候補の数（安い順。0 なら K 個すべて）。選んだ後の成績は、いつも K 個で測る')
     p.add_argument('--lr', type=float, default=3e-4)
     p.add_argument('--drop', type=float, default=0.1)
     p.add_argument('--hide', type=float, default=0.0, help='知っている語を、1歩ごとにこの割合で名無しにする')
@@ -571,13 +575,13 @@ def main():
     p.add_argument('--decay', type=float, default=0.01)
     p.add_argument('--tokens', type=int, default=12000, help='1度に勾配を計算する印の数の上限（GPU のメモリを抑える）')
     p.add_argument('--budget', type=int, default=32768, help='点を付けるときの1つの束の印の数')
-    p.add_argument('--gpu-mb', type=int, default=4000, help='GPU のメモリの上限')
-    p.add_argument('--others-mb', type=int, default=1700, help='ほかのプログラムがこれより多く使い始めたら、続きから再開できる形で止める')
+    p.add_argument('--gpu-mb', type=int, default=3600, help='GPU のメモリの上限')
+    p.add_argument('--others-mb', type=int, default=2100, help='ほかのプログラムがこれより多く使い始めたら、続きから再開できる形で止める')
     p.add_argument('--keep', type=int, default=1, help='途中経過を残すか')
     p = sub.add_parser('answer')
     for n in ('test', 'out'): p.add_argument(n)
     p.add_argument('--budget', type=int, default=32768)
-    p.add_argument('--gpu-mb', type=int, default=4000)
+    p.add_argument('--gpu-mb', type=int, default=3600)
     a = ap.parse_args()
     {'pack': pack, 'learn': learn, 'answer': answer}[a.do](a)
 
