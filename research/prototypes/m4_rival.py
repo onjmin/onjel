@@ -561,7 +561,7 @@ def weigh(net, board, L, some, hide=0.0):
     p = up[child]
     edge = torch.where(rec[p, 10] > 0, F.logsigmoid(-stop[p]), 0.0) + ops[p, rec[child, 3]]
     hole = step[child, 0] >= 0
-    f = step[child, 0].clamp_min(0) + fill_base[nq[child]]
+    f = torch.where(hole, step[child, 0] + fill_base[nq[child]], 0)  # 穴のない一歩は、0番を指す（点は下で0にする）
     edge = edge + torch.where(hole, chosen[(first[f] + step[child, 1]) * hole], 0.0)
     each = torch.zeros(len(nodes), device=edge.device).index_add(0, child, edge)
     ends, eq = ranges(L.end_start[some], L.end_size[some])
