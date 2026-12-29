@@ -39,6 +39,7 @@ def main():
         args = ['--exe', exe, '--learn', f'{lists}/learn-{n}-s{job["seed"]}.jsonl', '--hold', f'{lists}/hold.jsonl', '--first', f'{to}/first-{field}-{n}-s{job["seed"]}.npz', '--out', out]
         if field == 'kb': args += ['--base', base]
         args += [x for k, v in job.items() for x in (f'--{k.replace("_", "-")}', str(v))]
+        failed = 0
         while not os.path.exists(out + '.summary.json'):
             if os.path.exists(f'{to}/stop'): return say('stop があるので止めます')
             used, load = busy()
@@ -48,7 +49,12 @@ def main():
                 continue
             with open(out + '.log', 'a', encoding='utf-8') as log:
                 p = subprocess.run([sys.executable, '-I', '-X', 'utf8', f'{HERE}/m4_rival.py', *args], stdout=log, stderr=log, creationflags=subprocess.IDLE_PRIORITY_CLASS)
-            if p.returncode: raise SystemExit(f'{out} が失敗しました（{out}.log を見てください）')
+            if p.returncode:  # まれに GPU の計算が途中で落ちる。成績は見ずに、同じ指定で最初からやり直す
+                failed += 1
+                say(f'{out} が失敗しました（{failed}回目。{out}.log を見てください）')
+                if failed > 2: raise SystemExit(1)
+                time.sleep(20)
+                continue
             with open(out + '.summary.json', encoding='utf-8') as f: s = json.load(f)
             say(f'{at}/{len(jobs)}\t{os.path.basename(out)}\t{100 * s["best"]:.1f}%（{s["best_round"]}/{len(s["log"])}回目）\t{s["seconds"]:.0f}秒\t{s["memory_gb"]:.1f}GB')
     say('すべて済みました')

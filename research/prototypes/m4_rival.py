@@ -529,6 +529,34 @@ class Lessons:
         self.count = len(L)
 
 
+def sound(m, board):
+    """見つけた手順の番号が、すべて範囲に収まるか。外れたものの説明を返す（無ければ空）"""
+    L, nodes, steps, fills = (m[k].reshape(-1, w).astype(np.int64) for k, w in (('lessons', 5), ('nodes', 19), ('steps', 2), ('fills', 6)))
+    most = np.stack([getattr(board, k).cpu().numpy() for k in ('cols', 'value_size', 'literal_size')], 1)
+    own, holes, ends = (np.repeat(np.arange(len(L)), L[:, k]) for k in (1, 2, 4))
+    first = np.cumsum(L[:, 2]) - L[:, 2]
+    bad = []
+    def check(name, wrong):
+        if wrong.any(): bad.append(f'{name} {int(wrong.sum())}か所、最初は {int(np.flatnonzero(wrong)[0])}')
+    sizes = (len(nodes), len(fills), len(m['picks']), len(m['ends']))
+    check('長さ', L[:, 1:].sum(0) != np.array(sizes))
+    if bad: return bad
+    kind, i = nodes[:, 5], nodes[:, 4]
+    check('節の親', (nodes[:, 1] >= np.arange(len(nodes)) - (np.cumsum(L[:, 1]) - L[:, 1])[own]) | (nodes[:, 1] < -1))
+    check('節の候補', (kind > 0) & (i >= most[L[own, 0], np.maximum(kind, 1) - 1]) | (i < 0) | (kind < 0) | (kind > 3))
+    top = np.array([256, 196, 4, 9, 1 << 16, 2, 16, 4, 5, 5, 2])
+    check('節の欄', ((nodes[:, [3, *range(6, 16)]] < 0) | (nodes[:, [3, *range(6, 16)]] >= top)).any(1))
+    check('一歩の穴', steps[:, 0] >= L[own, 2])
+    f = steps[:, 0] >= 0
+    f[f] = steps[f, 1] >= fills[np.minimum(first[own[f]] + steps[f, 0], len(fills) - 1), 5]
+    check('一歩の候補', f)
+    check('穴の節', (fills[:, 0] < 0) | (fills[:, 0] >= L[holes, 1]))
+    pk, q = np.repeat(fills[:, 4], fills[:, 5]), np.repeat(L[holes, 0], fills[:, 5])
+    check('穴の候補', (m['picks'] & 0xFFFF) >= most[q, pk - 1])
+    check('終わり', (m['ends'] < 0) | (m['ends'] >= L[ends, 1]))
+    return bad
+
+
 def weigh(net, board, L, some, hide=0.0):
     """見つけた手順の、確からしさの対数と、何番目の問題のものか"""
     s = net.encode(L.q[some], hide)
@@ -667,8 +695,11 @@ def main():
     m = first_lessons(onjel, a, n)
     for r in range(1, a.rounds + 1):
         t0 = time.time()
+        bad = sound(m, board)
+        if bad: np.savez(a.out + '.bad.npz', **m); raise SystemExit('見つけた手順の番号がおかしい：' + '、'.join(bad))
         L = Lessons(m, a.dev)
-        loss, at = teach(net, best, board, L, a, at, a.steps * r // a.rounds - a.steps * (r - 1) // a.rounds, rng)
+        try: loss, at = teach(net, best, board, L, a, at, a.steps * r // a.rounds - a.steps * (r - 1) // a.rounds, rng)
+        except RuntimeError: np.savez(a.out + '.bad.npz', **m); raise
         t1 = time.time()
         right, work, turns, rows = measure(net, onjel, board, a)
         t2 = time.time()
