@@ -613,15 +613,15 @@ def weigh(net, board, L, some, hide=0.0):
     return total + F.logsigmoid(stop[L.ends[ends] + node_base[eq]]), eq
 
 
-def teach(net, best, board, L, a, at, steps, rng):
-    """見つけた手順から学ぶ。at は通しの歩数。戻り値は、損失の平均と、次の歩数"""
+def teach(net, best, board, L, a, at, steps, rng, order):
+    """見つけた手順から学ぶ。at は通しの歩数。order は、次に学ぶ順の残り。戻り値は、損失の平均と、次の歩数"""
     net.train()
     losses = []
     dev = board.dev
-    order = []
     for _ in range(steps):
-        if len(order) < a.batch: order = order + rng.permutation(L.count).tolist()
-        some, order = order[:a.batch], order[a.batch:]
+        if len(order) < a.batch: order += rng.permutation(L.count).tolist()
+        some = order[:a.batch]
+        del order[:a.batch]
         rate = min(1.0, (at + 1) / a.warm) * (0.1 + 0.9 * 0.5 * (1 + math.cos(math.pi * min(1.0, at / a.steps))))
         for g in best.param_groups: g['lr'] = a.rate * rate
         with torch.autocast(dev, torch.bfloat16, enabled=dev == 'cuda'):
@@ -672,6 +672,7 @@ def main():
     p.add_argument('--seed', type=int, default=1)
     p.add_argument('--rounds', type=int, default=8)
     p.add_argument('--steps', type=int, default=4000, help='学ぶ歩数の合計')
+    p.add_argument('--looks', type=int, default=1, help='前半の回の、1回の中で測る回数')
     p.add_argument('--batch', type=int, default=64)
     p.add_argument('--rate', type=float, default=5e-4)
     p.add_argument('--warm', type=int, default=100)
@@ -706,14 +707,30 @@ def main():
         write(a.out + '.jsonl', rows)
         print(f'{len(rows)}問を書き出しました。{time.time() - begun:.0f}秒、1問あたりの素子の実行 {work:.0f}回', flush=True)
         return
-    log, top, at = [], (-1.0, 0), 0
+    log, seen, top, at = [], [], (-1.0, 0, 0), 0
+    def keep(right, r, at, rows):
+        nonlocal top
+        if right <= top[0]: return
+        top = right, r, at
+        torch.save(net.state_dict(), a.out + '.pt')
+        write(a.out + '.hold.jsonl', rows)
     m = first_lessons(onjel, a, n)
     for r in range(1, a.rounds + 1):
         t0 = time.time()
         bad = sound(m, board)
         if bad: np.savez(a.out + '.bad.npz', **m); raise SystemExit('見つけた手順の番号がおかしい：' + '、'.join(bad))
         L = Lessons(m, a.dev)
-        try: loss, at = teach(net, best, board, L, a, at, a.steps * r // a.rounds - a.steps * (r - 1) // a.rounds, rng)
+        try:
+            # 前半の回は、途中でも測る（早くに最も良くなる網を、見落とさないように）
+            looks, order, loss, begin, steps = a.looks if r <= a.rounds // 2 else 1, [], 0.0, a.steps * (r - 1) // a.rounds, a.steps * r // a.rounds - a.steps * (r - 1) // a.rounds
+            for k in range(1, looks + 1):
+                part = begin + steps * k // looks - at
+                x, at = teach(net, best, board, L, a, at, part, rng, order)
+                loss += x * part / steps
+                if k < looks:
+                    right, *_, rows = measure(net, onjel, board, a)
+                    seen.append((at, right))
+                    keep(right, r, at, rows)
         except RuntimeError: np.savez(a.out + '.bad.npz', **m); raise
         found = L.count / n
         del L  # 探す前に、学ぶときだけ要るものを捨てる
@@ -723,10 +740,8 @@ def main():
         right, work, turns, rows = measure(net, onjel, board, a)
         t2 = time.time()
         line = dict(round=r, step=at, loss=loss, found=found, hold=right, work=work, learn_work=float(m['work'].mean()), learn_s=t1 - t0, hold_s=t2 - t1, hold_turns=turns)
-        if right > top[0]:
-            top = right, r
-            torch.save(net.state_dict(), a.out + '.pt')
-            write(a.out + '.hold.jsonl', rows)
+        seen.append((at, right))
+        keep(right, r, at, rows)
         if r < a.rounds and r != a.stop_after:
             m, _, turns = search(net, onjel, board, a, 0, n, True)
             line.update(search_s=time.time() - t2, search_turns=turns)
@@ -735,7 +750,7 @@ def main():
         if r == a.stop_after: break
     onjel.close()
     memory = torch.cuda.max_memory_allocated() / 2 ** 30 if a.dev == 'cuda' else 0.0
-    out = dict(vars(a), weights=size, best=top[0], best_round=top[1], seconds=time.time() - begun, memory_gb=memory, log=log)
+    out = dict(vars(a), weights=size, best=top[0], best_round=top[1], best_step=top[2], seen=seen, seconds=time.time() - begun, memory_gb=memory, log=log)
     with open(a.out + '.summary.json', 'w', encoding='utf-8') as f: json.dump(out, f, ensure_ascii=False)
     print(f'最も良い {100 * top[0]:.1f}%（{top[1]}回目） {out["seconds"]:.0f}秒 {memory:.1f}GB', flush=True)
 
