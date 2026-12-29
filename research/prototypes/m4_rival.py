@@ -507,7 +507,7 @@ class Lessons:
         owner = np.repeat(np.arange(len(L)), L[:, 1])
         up = np.where(nodes[:, 1] >= 0, nodes[:, 1] + start[0][owner], -1)  # 親（全体での番号）
         depth = np.zeros(len(nodes), dtype=np.int64)
-        for _ in range(64):
+        while True:  # 深さが変わらなくなるまで。親は必ず前にある（sound で確かめる）ので、終わる
             new = np.where(up >= 0, depth[up] + 1, 0)
             if (new == depth).all(): break
             depth = new
