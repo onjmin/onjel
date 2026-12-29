@@ -12,7 +12,8 @@ import json, os, subprocess, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, '..', '..', 'data')
 LISTS = {'kb': 'm4', 'table': 'm2'}
-FREE_MB, FREE_LOAD = 1750, 50  # 画面の分を含めて、これより多く使われていれば待つ（網の分の上限 4.2GB と合わせて6GB 以内）
+LIMIT_MB, SPARE_MB = 6144, 200  # 画面の分も入れて使ってよい量と、網の計算のほかに GPU を使う分
+FREE_MB, FREE_LOAD = 2600, 50  # これより多く使われていれば、ほかのプログラムが使っているとみなして待つ
 
 
 def busy():
@@ -41,7 +42,7 @@ def main():
         while not os.path.exists(out + '.summary.json'):
             if os.path.exists(f'{to}/stop'): return say('stop があるので止めます')
             used, load = busy()
-            if used > FREE_MB or load > FREE_LOAD:
+            if used > min(FREE_MB, LIMIT_MB - SPARE_MB - 1024 * job.get('memory', 4.2)) or load > FREE_LOAD:
                 say(f'GPU が使われています（{used}MB、{load}%）。空くのを待ちます')
                 time.sleep(60)
                 continue
