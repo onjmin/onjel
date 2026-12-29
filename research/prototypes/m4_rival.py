@@ -22,7 +22,7 @@ SIZES = {  # 読む側の幅、頭の数、層の数、手順の側の幅、候�
 }
 ANONS = 48  # 知らない語に、問題ごとに付ける名無しの番号の数
 WORD = 2 + ANONS  # 0 余白、1 知らない列の語、2〜 名無し、その後が語彙
-READ = 800  # 1度に読む質問の数
+READ = 400  # 1度に読む質問の数
 CROSS, WIDE = 1 << 18, 32  # 組のまま渡す手がかり（way b）の置き場所の数と、列の組の幅
 
 
@@ -332,7 +332,7 @@ class Net(nn.Module):
             s.crossed, s.cross_base = self.crosses(qs), b.cols[qs].cumsum(0) - b.cols[qs]
         return s
 
-    def crosses(self, all, chunk=32):
+    def crosses(self, all, chunk=8):
         """質問の語と、列の種類・列の語の組（44・45番）の和を、質問と列のすべての組について"""
         b, out = self.board, []
         for qs in all.split(chunk):
@@ -344,7 +344,8 @@ class Net(nn.Module):
             tag, col = i % parts[at] - 1, cols[at]
             word = b.tag_id[(b.tag_start[col] + tag).clamp_min(0)] + 16
             ids = torch.where(tag < 0, self.slot(5, w, b.sort[col]), self.slot(6, w, word))
-            out.append(F.embedding_bag(torch.where(w > 0, ids, 0), self.cross, size.cumsum(0) - size, mode='sum', padding_idx=0))
+            x = F.embedding_bag(torch.where(w > 0, ids, 0), self.cross, size.cumsum(0) - size, mode='sum', padding_idx=0)
+            out.append(x if torch.is_grad_enabled() or b.dev != 'cuda' else x.to(torch.bfloat16))  # 探すときは、置く量を半分にする
         return torch.cat(out)
 
     def pos(self, n):
@@ -439,14 +440,22 @@ def join(parts):
     def shift(name, by):
         at = np.cumsum([0] + [len(getattr(p, by)) for p in parts]).tolist()
         return torch.cat([getattr(p, name) + i for p, i in zip(parts, at)])
-    for name in ('keys', 'costs', 'other', 'start', 'k', 'v', 'tok_size', 'named_start', 'map_start'): setattr(s, name, torch.cat([getattr(p, name) for p in parts]))
+    def move(name):  # GPU に同じものを2つ持たないように、つなぐ間は CPU に置く
+        dev, all = getattr(parts[0], name).device, []
+        for p in parts:
+            all.append(getattr(p, name).cpu())
+            delattr(p, name)
+        if dev.type == 'cuda': torch.cuda.empty_cache()
+        setattr(s, name, torch.cat(all).to(dev))
     s.tok_base, s.wide = shift('tok_base', 'k'), max(p.wide for p in parts)
     at = np.cumsum([0] + [len(p.keys) for p in parts]).tolist()
     s.base = {k: torch.cat([p.base[k] + i for p, i in zip(parts, at)]) for k in parts[0].base}
+    for name in ('keys', 'costs', 'other', 'start', 'k', 'v', 'tok_size', 'named_start', 'map_start'): move(name)
     if hasattr(parts[0], 'crossed'):
         wide = max(p.words.shape[1] for p in parts)
         s.words = torch.cat([F.pad(p.words, (0, wide - p.words.shape[1])) for p in parts])
-        s.op_bias, s.cross_base, s.crossed = torch.cat([p.op_bias for p in parts]), shift('cross_base', 'crossed'), torch.cat([p.crossed for p in parts])
+        s.cross_base = shift('cross_base', 'crossed')
+        for name in ('op_bias', 'crossed'): move(name)
     return s
 
 
@@ -463,6 +472,7 @@ def search(net, onjel, board, a, first, to, learning):
         for name in ('keys', 'k', 'v', 'start', 'crossed'):
             if hasattr(s, name): setattr(s, name, getattr(s, name).to(half))
         parts.append(s)
+        if dev == 'cuda': torch.cuda.empty_cache()
     s = join(parts)
     del parts
     store = torch.zeros(1 << 16, net.dh, device=dev, dtype=half)
@@ -475,10 +485,15 @@ def search(net, onjel, board, a, first, to, learning):
         turns += 1
         nodes, fills = m['nodes'].reshape(-1, 19), m['fills'].reshape(-1, 6)
         need = int(nodes[:, 2].max(initial=0)) + 1
-        while need > len(store): store = torch.cat([store, torch.zeros_like(store)])
+        if need > len(store):  # 広げる間は CPU に置く（GPU に2つ持たないように）
+            old, store = store.cpu(), None
+            rec = q = parent = h = stop = ops = None
+            if dev == 'cuda': torch.cuda.empty_cache()
+            store = torch.zeros(need * 5 // 4, net.dh, device=dev, dtype=half)
+            store[:len(old)].copy_(old)
         out = []
-        for i in range(0, len(nodes), 1 << 14):
-            own = nodes[i:i + (1 << 14)]
+        for i in range(0, len(nodes), 1 << 12):
+            own = nodes[i:i + (1 << 12)]
             rec = torch.from_numpy(own).to(dev).long()
             q = rec[:, 0] - first
             parent = torch.where((rec[:, 1] < 0)[:, None], s.start[q], store[rec[:, 1].clamp_min(0)])
@@ -486,9 +501,9 @@ def search(net, onjel, board, a, first, to, learning):
             store[rec[:, 2]] = h
             stop, ops = net.judge(s, q, rec, h)
             out.append(torch.cat([stop[:, None], ops], 1).flatten())
-        # 穴は、候補が50万ほどたまるごとに分けて計算する
+        # 穴は、候補が13万ほどたまるごとに分けて計算する
         ends = np.cumsum(fills[:, 5], dtype=np.int64)
-        cuts = [0, *(np.flatnonzero(np.diff(ends >> 19)) + 1), len(fills)] if len(fills) else [0]
+        cuts = [0, *(np.flatnonzero(np.diff(ends >> 17)) + 1), len(fills)] if len(fills) else [0]
         for i, j in zip(cuts, cuts[1:]):
             fil = torch.from_numpy(fills[i:j]).to(dev).long()
             picks = torch.from_numpy(m['picks'][ends[i] - fills[i, 5]:ends[j - 1]]).to(dev).long()
@@ -700,10 +715,14 @@ def main():
         L = Lessons(m, a.dev)
         try: loss, at = teach(net, best, board, L, a, at, a.steps * r // a.rounds - a.steps * (r - 1) // a.rounds, rng)
         except RuntimeError: np.savez(a.out + '.bad.npz', **m); raise
+        found = L.count / n
+        del L  # 探す前に、学ぶときだけ要るものを捨てる
+        best.zero_grad(set_to_none=True)
+        if a.dev == 'cuda': torch.cuda.empty_cache()
         t1 = time.time()
         right, work, turns, rows = measure(net, onjel, board, a)
         t2 = time.time()
-        line = dict(round=r, step=at, loss=loss, found=L.count / n, hold=right, work=work, learn_work=float(m['work'].mean()), learn_s=t1 - t0, hold_s=t2 - t1, hold_turns=turns)
+        line = dict(round=r, step=at, loss=loss, found=found, hold=right, work=work, learn_work=float(m['work'].mean()), learn_s=t1 - t0, hold_s=t2 - t1, hold_turns=turns)
         if right > top[0]:
             top = right, r
             torch.save(net.state_dict(), a.out + '.pt')
